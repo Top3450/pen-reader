@@ -9,7 +9,8 @@
 
     <application
         android:allowBackup="false"
-        android:icon="@drawable/ic_pen"
+        android:icon="@drawable/ic_launcher"
+        android:roundIcon="@drawable/ic_launcher"
         android:label="Pen Reader"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
