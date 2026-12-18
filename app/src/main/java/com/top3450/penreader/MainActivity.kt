@@ -63,7 +63,7 @@ class MainActivity : ComponentActivity() {
     private var provider: ProcessCameraProvider? = null
 
     private lateinit var previewView: PreviewView
-    private lateinit var overlay: CamOverlay
+    private lateinit var camOverlay: CamOverlay
     private lateinit var recentView: TraceView
     private lateinit var wordView: TraceView
     private lateinit var textView: TextView
@@ -99,8 +99,8 @@ class MainActivity : ComponentActivity() {
     private val permLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
             if (ok) startCamera() else {
-                overlay.msg = "ต้องอนุญาตกล้องก่อน"
-                overlay.invalidate()
+                camOverlay.msg = "ต้องอนุญาตกล้องก่อน"
+                camOverlay.invalidate()
             }
         }
 
@@ -157,11 +157,11 @@ class MainActivity : ComponentActivity() {
             scaleType = PreviewView.ScaleType.FIT_CENTER
             setBackgroundColor(Color.BLACK)
         }
-        overlay = CamOverlay(this) { dx, dy -> onPickTap(dx, dy) }
+        camOverlay = CamOverlay(this) { dx, dy -> onPickTap(dx, dy) }
         val cam = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             addView(previewView, FrameLayout.LayoutParams(match, match))
-            addView(overlay, FrameLayout.LayoutParams(match, match))
+            addView(camOverlay, FrameLayout.LayoutParams(match, match))
         }
         root.addView(cam, LinearLayout.LayoutParams(match, 0, 5f))
 
@@ -238,9 +238,9 @@ class MainActivity : ComponentActivity() {
             addView(btn("ล้างหมด") { clearAll() })
             addView(btn("เลือกสีใหม่") {
                 tracker.clearTarget()
-                overlay.hasTarget = false
-                overlay.msg = "แตะที่ฝาปากกาบนภาพกล้อง"
-                overlay.invalidate()
+                camOverlay.hasTarget = false
+                camOverlay.msg = "แตะที่ฝาปากกาบนภาพกล้อง"
+                camOverlay.invalidate()
                 resetWord()
             })
             addView(flipXBtn)
@@ -418,8 +418,8 @@ class MainActivity : ComponentActivity() {
             p.unbindAll()
             p.bindToLifecycle(this, selector, preview, analysis)
         } catch (e: Exception) {
-            overlay.msg = "เปิดกล้องไม่ได้"
-            overlay.invalidate()
+            camOverlay.msg = "เปิดกล้องไม่ได้"
+            camOverlay.invalidate()
             modelStatus = "เปิดกล้องไม่ได้: ${e.message}"
             refreshStatus()
         }
@@ -438,8 +438,8 @@ class MainActivity : ComponentActivity() {
         // ภาพกล้องหน้าบนจอถูกกลับเหมือนกระจก ต้องกลับคืนก่อนส่งให้ตัวจับ
         val ux = if (front) 1f - dx else dx
         tracker.requestPick(ux, dy)
-        overlay.msg = ""
-        overlay.invalidate()
+        camOverlay.msg = ""
+        camOverlay.invalidate()
         resetWord()
     }
 
@@ -470,19 +470,19 @@ class MainActivity : ComponentActivity() {
 
         val ok = r.pickOk
         if (ok != null) {
-            overlay.swatch = yuvToColor(r.ty, r.tu, r.tv)
-            overlay.msg = if (ok) "" else "สีนี้ไม่เด่น ลองแตะใหม่"
+            camOverlay.swatch = yuvToColor(r.ty, r.tu, r.tv)
+            camOverlay.msg = if (ok) "" else "สีนี้ไม่เด่น ลองแตะใหม่"
         }
-        overlay.aspect = r.aspect
-        overlay.hasTarget = r.hasTarget
-        overlay.found = r.found
+        camOverlay.aspect = r.aspect
+        camOverlay.hasTarget = r.hasTarget
+        camOverlay.found = r.found
         if (r.found) {
-            overlay.px = if (front) 1f - r.ux else r.ux
-            overlay.py = r.uy
+            camOverlay.px = if (front) 1f - r.ux else r.ux
+            camOverlay.py = r.uy
         }
-        overlay.info = if (r.hasTarget) "$fps fps · ${if (r.found) "จับได้" else "หลุด"}" else "$fps fps"
-        if (!r.hasTarget && overlay.msg.isEmpty()) overlay.msg = "แตะที่ฝาปากกาบนภาพกล้อง"
-        overlay.invalidate()
+        camOverlay.info = if (r.hasTarget) "$fps fps · ${if (r.found) "จับได้" else "หลุด"}" else "$fps fps"
+        if (!r.hasTarget && camOverlay.msg.isEmpty()) camOverlay.msg = "แตะที่ฝาปากกาบนภาพกล้อง"
+        camOverlay.invalidate()
 
         while (recent.isNotEmpty() && now - recent.first().t > RECENT_MS) recent.removeFirst()
 
