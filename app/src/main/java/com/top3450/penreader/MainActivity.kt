@@ -76,6 +76,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var rotBtn: Button
     private lateinit var camBtn: Button
     private lateinit var updateBtn: Button
+    private lateinit var modeBtn: Button
+    private var lockMode = 0
     private lateinit var updater: Updater
     private var updateFile: File? = null
     private var updateBuild = 0
@@ -128,8 +130,10 @@ class MainActivity : ComponentActivity() {
 
         tracker = ColorTracker { r -> main.post { onTrack(r) } }
         tracker.tolerance = tol
-        // ใช้สีฝาปากกาที่เลือกไว้ครั้งก่อน: เปิดแอพแล้วล็อคได้ทันที
-        if (prefs.getBoolean("hasColor", false)) {
+        lockMode = prefs.getInt("lockMode", 0)
+        tracker.mode = lockMode
+        // ใช้สีฝาปากกาที่เลือกไว้ครั้งก่อน: เปิดแอพแล้วล็อคได้ทันที (เฉพาะล็อคด้วยสี)
+        if (lockMode != 2 && prefs.getBoolean("hasColor", false)) {
             tracker.setTargetColor(prefs.getInt("cy", 128), prefs.getInt("cu", 128), prefs.getInt("cv", 128))
         }
         reader = InkReader { s -> main.post { modelStatus = s; refreshStatus() } }
@@ -225,6 +229,17 @@ class MainActivity : ComponentActivity() {
 
         camBtn = btn("") { switchCamera() }
         updateBtn = btn("อัปเดต") { onUpdateClick() }
+        modeBtn = btn("") {
+            lockMode = (lockMode + 1) % 3
+            tracker.mode = lockMode
+            tracker.clearTarget()
+            prefs.edit().putInt("lockMode", lockMode).putBoolean("hasColor", false).apply()
+            updateLabels()
+            camOverlay.hasTarget = false
+            camOverlay.msg = "แตะที่ปากกาบนภาพกล้องอีกครั้ง"
+            camOverlay.invalidate()
+            resetWord()
+        }
         flipXBtn = btn("") {
             flipX = !flipX
             saveSettings()
@@ -246,6 +261,7 @@ class MainActivity : ComponentActivity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(camBtn)
+            addView(modeBtn)
             addView(btn("เว้นวรรค") { commitWord() })
             addView(btn("ลบคำ") { deleteWord() })
             addView(btn("ล้างหมด") { clearAll() })
@@ -253,7 +269,7 @@ class MainActivity : ComponentActivity() {
                 tracker.clearTarget()
                 prefs.edit().putBoolean("hasColor", false).apply()
                 camOverlay.hasTarget = false
-                camOverlay.msg = "แตะที่ฝาปากกาบนภาพกล้อง"
+                camOverlay.msg = "แตะที่ปากกาบนภาพกล้อง"
                 camOverlay.invalidate()
                 resetWord()
             })
@@ -328,6 +344,11 @@ class MainActivity : ComponentActivity() {
         flipXBtn.text = if (flipX) "ซ้าย-ขวา: กลับ" else "ซ้าย-ขวา: ปกติ"
         flipYBtn.text = if (flipY) "บน-ล่าง: กลับ" else "บน-ล่าง: ปกติ"
         rotBtn.text = "หมุน ${rot * 90}°"
+        modeBtn.text = when (lockMode) {
+            1 -> "ล็อคด้วย: สี"
+            2 -> "ล็อคด้วย: รูปทรง"
+            else -> "ล็อคด้วย: อัตโนมัติ"
+        }
         setOn(flipXBtn, flipX)
         setOn(flipYBtn, flipY)
         setOn(rotBtn, rot != 0)
@@ -485,15 +506,23 @@ class MainActivity : ComponentActivity() {
 
         val ok = r.pickOk
         if (ok != null) {
-            camOverlay.msg = if (ok) "" else "สีนี้ไม่เด่น ลองแตะใหม่"
-            prefs.edit()
-                .putBoolean("hasColor", true)
-                .putInt("cy", r.ty)
-                .putInt("cu", r.tu)
-                .putInt("cv", r.tv)
-                .apply()
+            camOverlay.msg = when {
+                ok -> ""
+                r.shape -> "ตรงนี้เรียบเกินไป แตะที่ปลายปากกา"
+                else -> "สีนี้ไม่เด่น ลองแตะใหม่"
+            }
+            if (ok && !r.shape) {
+                prefs.edit()
+                    .putBoolean("hasColor", true)
+                    .putInt("cy", r.ty)
+                    .putInt("cu", r.tu)
+                    .putInt("cv", r.tv)
+                    .apply()
+            } else {
+                prefs.edit().putBoolean("hasColor", false).apply()
+            }
         }
-        if (r.hasTarget) camOverlay.swatch = yuvToColor(r.ty, r.tu, r.tv)
+        if (r.hasTarget) camOverlay.swatch = if (r.shape) 0xFF8A8F99.toInt() else yuvToColor(r.ty, r.tu, r.tv)
         camOverlay.aspect = r.aspect
         camOverlay.hasTarget = r.hasTarget
         camOverlay.found = r.found
@@ -501,8 +530,8 @@ class MainActivity : ComponentActivity() {
             camOverlay.px = if (front) 1f - r.ux else r.ux
             camOverlay.py = r.uy
         }
-        camOverlay.info = if (r.hasTarget) "$fps fps · ${if (r.found) "ล็อคแล้ว" else "กำลังหา…"}" else "$fps fps"
-        if (!r.hasTarget && camOverlay.msg.isEmpty()) camOverlay.msg = "แตะที่ฝาปากกาบนภาพกล้อง"
+        camOverlay.info = if (r.hasTarget) "$fps fps · ${if (r.found) "ล็อคแล้ว" else "กำลังหา…"} · ${if (r.shape) "รูปทรง" else "สี"}" else "$fps fps"
+        if (!r.hasTarget && camOverlay.msg.isEmpty()) camOverlay.msg = "แตะที่ปากกาบนภาพกล้อง"
         camOverlay.invalidate()
 
         while (recent.isNotEmpty() && now - recent.first().t > RECENT_MS) recent.removeFirst()

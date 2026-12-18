@@ -4,6 +4,8 @@ import android.os.SystemClock
 import androidx.camera.core.ImageProxy
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /** ผลการจับในแต่ละเฟรม: ux, uy = ตำแหน่ง 0..1 ในภาพที่ตั้งตรงแล้ว (ยังไม่กลับซ้าย-ขวา) */
 data class TrackResult(
@@ -16,7 +18,8 @@ data class TrackResult(
     val tu: Int,
     val tv: Int,
     val ty: Int,
-    val pickOk: Boolean?
+    val pickOk: Boolean?,
+    val shape: Boolean
 )
 
 /**
@@ -25,10 +28,14 @@ data class TrackResult(
  *   ของสีเดียวกันที่อยู่ไกล (เช่นเสื้อ) จะไม่ดึงเป้าออกจากปากกา
  * - เดาตำแหน่งถัดไปจากความเร็ว และค่อย ๆ ขยายวงค้นหาเมื่อหลุด
  * - ปรับสีเป้าตามแสงทีละนิด แต่ไม่ให้ห่างจากสีที่เลือกไว้
+ * ถ้าปากกาสีขาว/เทา/ดำ (สีไม่เด่น) จะล็อคด้วย "รูปทรง" แทน:
+ * จำลวดลายแสงเงารอบจุดที่แตะ แล้วหาตำแหน่งที่หน้าตาเหมือนที่สุดในทุกเฟรม (NCC)
  */
 class ColorTracker(private val onResult: (TrackResult) -> Unit) {
 
     @Volatile var tolerance = 30
+    /** 0 = อัตโนมัติ, 1 = สี, 2 = รูปทรง */
+    @Volatile var mode = 0
     @Volatile private var pickReq: FloatArray? = null
     @Volatile private var colorReq: IntArray? = null
     @Volatile private var clearReq = false
@@ -49,6 +56,14 @@ class ColorTracker(private val onResult: (TrackResult) -> Unit) {
     private var smValid = false
     private var smX = 0f
     private var smY = 0f
+
+    // โหมดรูปทรง
+    private var shapeMode = false
+    private val tmpl = FloatArray(S * S)
+    private val tmpl0 = FloatArray(S * S)
+    private var lum = FloatArray(0)
+    private var ii = DoubleArray(0)
+    private var ii2 = DoubleArray(0)
 
     private var mask = ByteArray(0)
     private var labels = IntArray(0)
@@ -106,6 +121,7 @@ class ColorTracker(private val onResult: (TrackResult) -> Unit) {
             tU = baseU.toFloat()
             tV = baseV.toFloat()
             hasTarget = true
+            shapeMode = false
             forget()
         }
 
@@ -124,6 +140,36 @@ class ColorTracker(private val onResult: (TrackResult) -> Unit) {
         fun uAt(x: Int, y: Int): Int = uB.get(y * uvRow + x * uvPix).toInt() and 0xFF
         fun vAt(x: Int, y: Int): Int = vB.get(y * uvRow + x * uvPix).toInt() and 0xFF
         fun yAt(x: Int, y: Int): Int = yB.get((y * 2) * yRow + (x * 2) * yPix).toInt() and 0xFF
+
+        // ความสว่างเฉลี่ย 2x2 ที่ช่องครึ่งความละเอียด (gx, gy)
+        fun lumAt(gx: Int, gy: Int): Float {
+            val i = (gy * 2) * yRow + (gx * 2) * yPix
+            return ((yB.get(i).toInt() and 0xFF) + (yB.get(i + yPix).toInt() and 0xFF) +
+                (yB.get(i + yRow).toInt() and 0xFF) + (yB.get(i + yRow + yPix).toInt() and 0xFF)) * 0.25f
+        }
+
+        // ตัดภาพรอบจุด (cx, cy) ขนาด S x S แล้วทำให้ค่าเฉลี่ย 0 ความยาว 1; null = ภาพเรียบเกินไป
+        fun grabPatch(cxIn: Int, cyIn: Int, out: FloatArray): Boolean {
+            val cx = cxIn.coerceIn(R, cw - 1 - R)
+            val cy = cyIn.coerceIn(R, ch - 1 - R)
+            var k = 0
+            var sum = 0f
+            for (yy in -R..R) for (xx in -R..R) {
+                val v = lumAt(cx + xx, cy + yy)
+                out[k++] = v
+                sum += v
+            }
+            val mean = sum / (S * S)
+            var sq = 0f
+            for (i in 0 until S * S) {
+                out[i] -= mean
+                sq += out[i] * out[i]
+            }
+            if (sq < S * S * 9f) return false  // ต่างกันน้อยกว่า ~3 ระดับ = ไม่มีลาย
+            val inv = 1f / sqrt(sq)
+            for (i in 0 until S * S) out[i] *= inv
+            return true
+        }
 
         // ---------- แตะเลือกสี: ขยายพื้นที่จากจุดที่แตะ เอาสีเฉลี่ยของทั้งฝาปากกา ----------
         var pickOk: Boolean? = null
@@ -185,16 +231,191 @@ class ColorTracker(private val onResult: (TrackResult) -> Unit) {
             tU = baseU.toFloat()
             tV = baseV.toFloat()
             tY = baseY.toFloat()
-            pickOk = abs(baseU - 128) + abs(baseV - 128) >= 14
-            hasTarget = true
+            val sat = abs(baseU - 128) + abs(baseV - 128)
+            val useShape = when (mode) {
+                1 -> false
+                2 -> true
+                else -> sat < 40
+            }
             forget()
-            lastCx = cx.toFloat()
-            lastCy = cy.toFloat()
+            if (useShape) {
+                pickOk = grabPatch(cx, cy, tmpl)
+                if (pickOk == true) tmpl.copyInto(tmpl0)
+                hasTarget = pickOk == true
+                shapeMode = true
+            } else {
+                pickOk = sat >= 14
+                hasTarget = true
+                shapeMode = false
+            }
+            lastCx = cx.toFloat().coerceIn(R.toFloat(), (cw - 1 - R).toFloat())
+            lastCy = cy.toFloat().coerceIn(R.toFloat(), (ch - 1 - R).toFloat())
             lostFrames = 0
         }
 
         if (!hasTarget) {
-            onResult(TrackResult(false, 0f, 0f, aspect, now, false, baseU, baseV, baseY, pickOk))
+            onResult(TrackResult(false, 0f, 0f, aspect, now, false, baseU, baseV, baseY, pickOk, shapeMode))
+            return
+        }
+
+        fun report(found: Boolean, bx: Float, by: Float) {
+            if (found) {
+                val u = toUpright((bx + 0.5f) / cw, (by + 0.5f) / ch, rot)
+                if (smValid && abs(u[0] - smX) + abs(u[1] - smY) < 0.25f) {
+                    smX += 0.65f * (u[0] - smX)
+                    smY += 0.65f * (u[1] - smY)
+                } else {
+                    smX = u[0]
+                    smY = u[1]
+                    smValid = true
+                }
+            } else if (lostFrames > 3) {
+                smValid = false
+            }
+            onResult(TrackResult(found, smX, smY, aspect, now, true, baseU, baseV, baseY, pickOk, shapeMode))
+        }
+
+        // ================= โหมดรูปทรง =================
+        if (shapeMode) {
+            // หาความเหมือน (NCC) ของแม่แบบ รอบตำแหน่ง (pcx, pcy) รัศมี sr คืน [x, y, คะแนน]
+            fun match(pxF: Float, pyF: Float, sr: Int, step: Int): FloatArray? {
+                val pcx = pxF.roundToInt()
+                val pcy = pyF.roundToInt()
+                val cx0 = (pcx - sr).coerceIn(R, cw - 1 - R)
+                val cx1 = (pcx + sr).coerceIn(R, cw - 1 - R)
+                val cy0 = (pcy - sr).coerceIn(R, ch - 1 - R)
+                val cy1 = (pcy + sr).coerceIn(R, ch - 1 - R)
+                if (cx1 < cx0 || cy1 < cy0) return null
+                val rx0 = cx0 - R
+                val ry0 = cy0 - R
+                val rw = cx1 - cx0 + S
+                val rh = cy1 - cy0 + S
+                if (lum.size < rw * rh) lum = FloatArray(rw * rh)
+                val w1 = rw + 1
+                if (ii.size < w1 * (rh + 1)) {
+                    ii = DoubleArray(w1 * (rh + 1))
+                    ii2 = DoubleArray(w1 * (rh + 1))
+                }
+                for (x in 0..rw) { ii[x] = 0.0; ii2[x] = 0.0 }
+                for (y in 0..rh) { ii[y * w1] = 0.0; ii2[y * w1] = 0.0 }
+                for (y in 0 until rh) {
+                    var rowSum = 0.0
+                    var rowSq = 0.0
+                    for (x in 0 until rw) {
+                        val v = lumAt(rx0 + x, ry0 + y)
+                        lum[y * rw + x] = v
+                        rowSum += v
+                        rowSq += v * v
+                        ii[(y + 1) * w1 + x + 1] = ii[y * w1 + x + 1] + rowSum
+                        ii2[(y + 1) * w1 + x + 1] = ii2[y * w1 + x + 1] + rowSq
+                    }
+                }
+                val n = S * S
+
+                fun ncc(cx: Int, cy: Int): Float {
+                    val lx = cx - R - rx0
+                    val ly = cy - R - ry0
+                    var dot = 0f
+                    var ti = 0
+                    for (yy in 0 until S) {
+                        var li = (ly + yy) * rw + lx
+                        for (xx in 0 until S) {
+                            dot += lum[li++] * tmpl[ti++]
+                        }
+                    }
+                    val a = (ly + S) * w1 + lx + S
+                    val b = ly * w1 + lx + S
+                    val c = (ly + S) * w1 + lx
+                    val d = ly * w1 + lx
+                    val sum = ii[a] - ii[b] - ii[c] + ii[d]
+                    val sq = ii2[a] - ii2[b] - ii2[c] + ii2[d]
+                    val varN = sq - sum * sum / n
+                    if (varN < n * 4.0) return -1f
+                    return (dot / sqrt(varN)).toFloat()
+                }
+
+                var best = -2f
+                var bx = pcx.coerceIn(cx0, cx1)
+                var by = pcy.coerceIn(cy0, cy1)
+                var y = cy0
+                while (y <= cy1) {
+                    var x = cx0
+                    while (x <= cx1) {
+                        val s = ncc(x, y)
+                        if (s > best) { best = s; bx = x; by = y }
+                        x += step
+                    }
+                    y += step
+                }
+                if (step > 1) {
+                    val ox = bx
+                    val oy = by
+                    for (yy in (oy - step + 1).coerceAtLeast(cy0)..(oy + step - 1).coerceAtMost(cy1)) {
+                        for (xx in (ox - step + 1).coerceAtLeast(cx0)..(ox + step - 1).coerceAtMost(cx1)) {
+                            val s = ncc(xx, yy)
+                            if (s > best) { best = s; bx = xx; by = yy }
+                        }
+                    }
+                }
+                // ละเอียดกว่า 1 ช่อง ด้วยพาราโบลา
+                var fx = bx.toFloat()
+                var fy = by.toFloat()
+                if (bx > cx0 && bx < cx1) {
+                    val l = ncc(bx - 1, by)
+                    val r = ncc(bx + 1, by)
+                    val den = l - 2f * best + r
+                    if (den < -1e-4f) fx += (0.5f * (l - r) / den).coerceIn(-0.5f, 0.5f)
+                }
+                if (by > cy0 && by < cy1) {
+                    val u = ncc(bx, by - 1)
+                    val d = ncc(bx, by + 1)
+                    val den = u - 2f * best + d
+                    if (den < -1e-4f) fy += (0.5f * (u - d) / den).coerceIn(-0.5f, 0.5f)
+                }
+                return floatArrayOf(fx, fy, best)
+            }
+
+            val k = (lostFrames + 1).toFloat()
+            val px = (lastCx + velX * k).coerceIn(0f, cw - 1f)
+            val py = (lastCy + velY * k).coerceIn(0f, ch - 1f)
+            val sr = (24f * (1f + lostFrames.coerceAtMost(40) * 0.25f)).toInt().coerceAtMost(110)
+            val step = if (sr > 30) 3 else 2
+            val m = match(px, py, sr, step)
+            val need = if (lostFrames == 0) 0.55f else 0.68f
+            if (m != null && m[2] >= need) {
+                val bx = m[0]
+                val by = m[1]
+                if (lostFrames == 0) {
+                    velX = (0.5f * velX + 0.5f * (bx - lastCx)).coerceIn(-20f, 20f)
+                    velY = (0.5f * velY + 0.5f * (by - lastCy)).coerceIn(-20f, 20f)
+                } else {
+                    velX = 0f
+                    velY = 0f
+                }
+                lastCx = bx
+                lastCy = by
+                lostFrames = 0
+                // ค่อย ๆ ปรับแม่แบบตามมุมที่เปลี่ยน แต่ดึงกลับหาแบบเดิมเสมอ กันเป้าไหล
+                if (m[2] > 0.8f) {
+                    val cur = FloatArray(S * S)
+                    if (grabPatch(bx.roundToInt(), by.roundToInt(), cur)) {
+                        var sq = 0f
+                        for (i in 0 until S * S) {
+                            val v = 0.85f * tmpl[i] + 0.12f * cur[i] + 0.03f * tmpl0[i]
+                            tmpl[i] = v
+                            sq += v * v
+                        }
+                        val inv = 1f / sqrt(sq)
+                        for (i in 0 until S * S) tmpl[i] *= inv
+                    }
+                }
+                report(true, bx, by)
+            } else {
+                lostFrames++
+                velX *= 0.7f
+                velY *= 0.7f
+                report(false, 0f, 0f)
+            }
             return
         }
 
@@ -321,26 +542,20 @@ class ColorTracker(private val onResult: (TrackResult) -> Unit) {
             tV = (tV + 0.06f * (res[4] - tV)).coerceIn(baseV - 14f, baseV + 14f)
             tY = (tY + 0.10f * (res[5] - tY)).coerceIn(baseY - 70f, baseY + 70f)
 
-            val u = toUpright((bx + 0.5f) / cw, (by + 0.5f) / ch, rot)
-            if (smValid && abs(u[0] - smX) + abs(u[1] - smY) < 0.25f) {
-                smX += 0.65f * (u[0] - smX)
-                smY += 0.65f * (u[1] - smY)
-            } else {
-                smX = u[0]
-                smY = u[1]
-                smValid = true
-            }
-            onResult(TrackResult(true, smX, smY, aspect, now, true, baseU, baseV, baseY, pickOk))
+            report(true, bx, by)
         } else {
             lostFrames++
             velX *= 0.7f
             velY *= 0.7f
-            if (lostFrames > 3) smValid = false
-            onResult(TrackResult(false, smX, smY, aspect, now, true, baseU, baseV, baseY, pickOk))
+            report(false, 0f, 0f)
         }
     }
 
     companion object {
+        /** รัศมีและขนาดแม่แบบโหมดรูปทรง (หน่วยครึ่งความละเอียด) */
+        const val R = 10
+        const val S = 2 * R + 1
+
         /** พิกัดภาพดิบจากเซนเซอร์ (0..1) -> พิกัดภาพตั้งตรง */
         fun toUpright(nx: Float, ny: Float, rot: Int): FloatArray = when (rot) {
             90 -> floatArrayOf(1f - ny, nx)
