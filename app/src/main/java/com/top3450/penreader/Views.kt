@@ -133,6 +133,16 @@ class CamOverlay(context: Context, private val onPick: (Float, Float) -> Unit) :
         strokeWidth = dp(2f)
         color = 0xFFFF6B6B.toInt()
     }
+    private val lockDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF5FD4B0.toInt() }
+    private val lockText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF5FD4B0.toInt()
+        textSize = dp(13f)
+        isFakeBoldText = true
+    }
+    private val lostText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFF6B6B.toInt()
+        textSize = dp(12f)
+    }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -183,12 +193,25 @@ class CamOverlay(context: Context, private val onPick: (Float, Float) -> Unit) :
         if (hasTarget && px >= 0f) {
             val x = r.left + px * r.width()
             val y = r.top + py * r.height()
-            val p = if (found) ring else ringLost
-            c.drawCircle(x, y, dp(18f), p)
-            c.drawLine(x - dp(26f), y, x - dp(10f), y, p)
-            c.drawLine(x + dp(10f), y, x + dp(26f), y, p)
-            c.drawLine(x, y - dp(26f), x, y - dp(10f), p)
-            c.drawLine(x, y + dp(10f), x, y + dp(26f), p)
+            if (found) {
+                // ล็อคแล้ว: วงกลม + มุมกรอบสี่มุม ติดไปกับฝาปากกา
+                c.drawCircle(x, y, dp(14f), ring)
+                c.drawCircle(x, y, dp(3f), lockDot)
+                val s = dp(24f)
+                val l = dp(9f)
+                for (sx in intArrayOf(-1, 1)) {
+                    for (sy in intArrayOf(-1, 1)) {
+                        val cx = x + sx * s
+                        val cy = y + sy * s
+                        c.drawLine(cx, cy, cx - sx * l, cy, ring)
+                        c.drawLine(cx, cy, cx, cy - sy * l, ring)
+                    }
+                }
+                c.drawText("ล็อค", x + s + dp(5f), y - s + dp(10f), lockText)
+            } else {
+                c.drawCircle(x, y, dp(22f), ringLost)
+                c.drawText("กำลังหา…", x + dp(26f), y + dp(5f), lostText)
+            }
         }
 
         if (hasTarget) {

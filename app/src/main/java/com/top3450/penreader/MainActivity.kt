@@ -21,6 +21,7 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -32,6 +33,7 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.hypot
@@ -73,6 +75,10 @@ class MainActivity : ComponentActivity() {
     private lateinit var flipYBtn: Button
     private lateinit var rotBtn: Button
     private lateinit var camBtn: Button
+    private lateinit var updateBtn: Button
+    private lateinit var updater: Updater
+    private var updateFile: File? = null
+    private var updateBuild = 0
 
     // ตั้งค่า
     private var front = true
@@ -122,13 +128,19 @@ class MainActivity : ComponentActivity() {
 
         tracker = ColorTracker { r -> main.post { onTrack(r) } }
         tracker.tolerance = tol
+        // ใช้สีฝาปากกาที่เลือกไว้ครั้งก่อน: เปิดแอพแล้วล็อคได้ทันที
+        if (prefs.getBoolean("hasColor", false)) {
+            tracker.setTargetColor(prefs.getInt("cy", 128), prefs.getInt("cu", 128), prefs.getInt("cv", 128))
+        }
         reader = InkReader { s -> main.post { modelStatus = s; refreshStatus() } }
+        updater = Updater(this, main)
 
         buildUi(tol)
         updateLabels()
         refreshText()
         refreshStatus()
         reader.init()
+        autoCheckUpdate()
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
@@ -212,6 +224,7 @@ class MainActivity : ComponentActivity() {
         root.addView(statusView, LinearLayout.LayoutParams(match, wrap))
 
         camBtn = btn("") { switchCamera() }
+        updateBtn = btn("อัปเดต") { onUpdateClick() }
         flipXBtn = btn("") {
             flipX = !flipX
             saveSettings()
@@ -238,6 +251,7 @@ class MainActivity : ComponentActivity() {
             addView(btn("ล้างหมด") { clearAll() })
             addView(btn("เลือกสีใหม่") {
                 tracker.clearTarget()
+                prefs.edit().putBoolean("hasColor", false).apply()
                 camOverlay.hasTarget = false
                 camOverlay.msg = "แตะที่ฝาปากกาบนภาพกล้อง"
                 camOverlay.invalidate()
@@ -246,6 +260,7 @@ class MainActivity : ComponentActivity() {
             addView(flipXBtn)
             addView(flipYBtn)
             addView(rotBtn)
+            addView(updateBtn)
         }
         root.addView(HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
@@ -470,9 +485,15 @@ class MainActivity : ComponentActivity() {
 
         val ok = r.pickOk
         if (ok != null) {
-            camOverlay.swatch = yuvToColor(r.ty, r.tu, r.tv)
             camOverlay.msg = if (ok) "" else "สีนี้ไม่เด่น ลองแตะใหม่"
+            prefs.edit()
+                .putBoolean("hasColor", true)
+                .putInt("cy", r.ty)
+                .putInt("cu", r.tu)
+                .putInt("cv", r.tv)
+                .apply()
         }
+        if (r.hasTarget) camOverlay.swatch = yuvToColor(r.ty, r.tu, r.tv)
         camOverlay.aspect = r.aspect
         camOverlay.hasTarget = r.hasTarget
         camOverlay.found = r.found
@@ -480,7 +501,7 @@ class MainActivity : ComponentActivity() {
             camOverlay.px = if (front) 1f - r.ux else r.ux
             camOverlay.py = r.uy
         }
-        camOverlay.info = if (r.hasTarget) "$fps fps · ${if (r.found) "จับได้" else "หลุด"}" else "$fps fps"
+        camOverlay.info = if (r.hasTarget) "$fps fps · ${if (r.found) "ล็อคแล้ว" else "กำลังหา…"}" else "$fps fps"
         if (!r.hasTarget && camOverlay.msg.isEmpty()) camOverlay.msg = "แตะที่ฝาปากกาบนภาพกล้อง"
         camOverlay.invalidate()
 
@@ -581,6 +602,57 @@ class MainActivity : ComponentActivity() {
         words.clear()
         lastCands = emptyList()
         resetWord()
+    }
+
+    // ---------------- อัปเดตแอพ ----------------
+
+    private fun toast(msg: String) {
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+    }
+
+    private fun autoCheckUpdate() {
+        updater.check { rel, _ ->
+            if (rel != null && rel.build > updater.currentBuild) {
+                updateBtn.text = "มีอัปเดต build-${rel.build}"
+                setOn(updateBtn, true)
+            }
+        }
+    }
+
+    private fun onUpdateClick() {
+        val f = updateFile
+        if (f != null && f.exists()) {
+            if (!updater.install(f)) toast("เปิด \"อนุญาตจากแหล่งนี้\" ให้ Pen Reader แล้วกดติดตั้งอีกครั้ง")
+            return
+        }
+        if (updater.busy) return
+        updateBtn.text = "กำลังเช็ก…"
+        updater.check { rel, err ->
+            if (err != null) {
+                updateBtn.text = "อัปเดต"
+                toast(err)
+                return@check
+            }
+            if (rel == null || rel.build <= updater.currentBuild) {
+                updateBtn.text = "ล่าสุดแล้ว"
+                setOn(updateBtn, false)
+                return@check
+            }
+            updater.download(rel, { pct -> updateBtn.text = "โหลด $pct%" }) { file, e ->
+                if (file == null) {
+                    updateBtn.text = "อัปเดต"
+                    toast(e ?: "ดาวน์โหลดไม่สำเร็จ")
+                } else {
+                    updateFile = file
+                    updateBuild = rel.build
+                    updateBtn.text = "ติดตั้ง build-${rel.build}"
+                    setOn(updateBtn, true)
+                    if (!updater.install(file)) {
+                        toast("เปิด \"อนุญาตจากแหล่งนี้\" ให้ Pen Reader แล้วกดติดตั้งอีกครั้ง")
+                    }
+                }
+            }
+        }
     }
 
     private fun yuvToColor(y: Int, u: Int, v: Int): Int {

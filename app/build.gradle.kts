@@ -11,8 +11,10 @@ android {
         applicationId = "com.top3450.penreader"
         minSdk = 24
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1"
+        // เลข build จาก GitHub Actions: build ใหม่เลขมากกว่าเสมอ ติดตั้งทับได้
+        val build = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+        versionCode = build
+        versionName = "build-$build"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 
