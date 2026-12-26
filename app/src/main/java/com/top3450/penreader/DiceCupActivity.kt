@@ -919,12 +919,20 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
                 var mtp = 0L
                 var sAx = 0f
                 var sAy = 0f
+                var prevLum: IntArray? = null
+                var prevW = 0
+                var prevH = 0
+                var holdX = 0.5f
+                var holdY = 0.5f
+                var hasHold = false
+                var motionFrames = 0
                 for (i in 0 until count) {
                     val t = i * stepMs
                     val b = frameAt(mmr, t) ?: continue
                     val px = IntArray(b.width * b.height)
                     b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
                     val yuv = YuvUtil.fromArgb(px, b.width, b.height)
+                    val asp = b.width.toFloat() / b.height
                     results.clear()
                     vt.processRaw(
                         yuv.w, yuv.h, 0,
@@ -932,11 +940,57 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
                         yuv.w, 1, yuv.w / 2, 1, t
                     )
                     val r = results.lastOrNull()
+
+                    // จับถ้วยจากการเคลื่อนไหว (เทียบกับเฟรมก่อน) ใช้เมื่อสี/รูปทรงจับไม่ได้
+                    // เหมาะกับถ้วยสีกลืนพื้นหรือภาพเบลอ ที่การจับด้วยสีไม่ติด
+                    var mFound = false
+                    var mux = 0f
+                    var muy = 0f
+                    val pl = prevLum
+                    if (pl != null && prevW == yuv.w && prevH == yuv.h) {
+                        var sx = 0.0
+                        var sy = 0.0
+                        var sw = 0.0
+                        var cnt = 0
+                        val lum = yuv.lum
+                        var idx = 0
+                        for (yy in 0 until yuv.h) {
+                            for (xx in 0 until yuv.w) {
+                                val d = kotlin.math.abs(lum[idx] - pl[idx])
+                                if (d > 22) { sx += xx * d; sy += yy * d; sw += d; cnt++ }
+                                idx++
+                            }
+                        }
+                        if (cnt > yuv.w * yuv.h / 400 && sw > 0) {
+                            mux = (sx / sw).toFloat() / yuv.w
+                            muy = (sy / sw).toFloat() / yuv.h
+                            if (hasHold) { mux = holdX + 0.6f * (mux - holdX); muy = holdY + 0.6f * (muy - holdY) }
+                            holdX = mux
+                            holdY = muy
+                            hasHold = true
+                            mFound = true
+                            motionFrames++
+                        }
+                    }
+                    prevLum = yuv.lum
+                    prevW = yuv.w
+                    prevH = yuv.h
+
+                    // เลือกแหล่งตำแหน่งถ้วย: สี/รูปทรงก่อน ถ้าไม่ได้ ใช้การเคลื่อนไหว
+                    val posed: Boolean
+                    val pux: Float
+                    val puy: Float
+                    when {
+                        r != null && r.found -> { posed = true; pux = r.ux; puy = r.uy }
+                        mFound -> { posed = true; pux = mux; puy = muy }
+                        else -> { posed = false; pux = 0f; puy = 0f }
+                    }
+
                     var ax = 0f
                     var ay = 0f
-                    if (r != null && r.found) {
-                        val x = r.ux * r.aspect * 0.4f
-                        val y = r.uy * 0.4f
+                    if (posed) {
+                        val x = pux * asp * 0.4f
+                        val y = puy * 0.4f
                         if (!mpx.isNaN()) {
                             val dt = max(1L, t - mtp) / 1000f
                             val nvx = (x - mpx) / dt
@@ -959,7 +1013,6 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
                         sAx = 0f
                         sAy = 0f
                     }
-                    val asp = b.width.toFloat() / b.height
                     if (t < 1000L) {   // หน้าเริ่ม: ช่วง ~1 วินาทีแรกก่อนปิดฝา
                         var d0 = DiceDetector.detect(yuv.lum, yuv.w, yuv.h, true, 18)
                         if (d0.isEmpty()) d0 = DiceDetector.detect(yuv.lum, yuv.w, yuv.h, false, 18)
@@ -978,7 +1031,7 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
                         disp = small.copy(Bitmap.Config.RGB_565, false)
                         if (small !== b) small.recycle()
                     }
-                    frames.add(VFrame(t, disp, asp, r?.found == true, r?.ux ?: 0f, r?.uy ?: 0f, ax, ay))
+                    frames.add(VFrame(t, disp, asp, posed, pux, puy, ax, ay))
                     val done = i + 1
                     main.post { actualView.text = "กำลังวิเคราะห์ภาพในคลิป… $done/$count" }
                 }
