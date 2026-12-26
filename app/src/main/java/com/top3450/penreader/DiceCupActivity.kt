@@ -129,6 +129,7 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
     )
     private lateinit var frameView: ImageView
     private var pendingVideo: Uri? = null
+    private var lastVideoUri: Uri? = null
     private var videoTruth: List<Int>? = null
     @Volatile private var analyzing = false
 
@@ -293,6 +294,7 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
             orientation = LinearLayout.HORIZONTAL
             addView(btn("อ่านหน้าเริ่มจากกล้อง") { startStartRead() })
             addView(btn("อัปโหลดคลิป") { if (!analyzing) videoPicker.launch(arrayOf("video/*")) })
+            addView(btn("เริ่มวิเคราะห์ใหม่") { restartAnalysis() })
             addView(btn("กล้องสด") { goLiveCam() })
             addView(btn("อ่านผลจริงจากกล้อง") { startTruthRead() })
             addView(btn("ใส่ผลจริงเอง") { toggleEntry() })
@@ -839,6 +841,28 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
         if (provider != null) bindCamera() else startCamera()
     }
 
+    /** เริ่มวิเคราะห์ใหม่: คลิป = กลับไปแตะถ้วยเพื่อรันซ้ำคลิปเดิม / กล้องสด = ล้างผลเริ่มรอบใหม่ */
+    private fun restartAnalysis() {
+        if (analyzing) {
+            Toast.makeText(this, "กำลังวิเคราะห์อยู่ รอสักครู่", Toast.LENGTH_SHORT).show()
+            return
+        }
+        stopReplay()
+        lastPred = null
+        actual = null
+        startFaces = null
+        ensView.visibility = View.GONE
+        if (frameView.visibility == View.VISIBLE && lastVideoUri != null) {
+            prepareVideo(lastVideoUri!!)   // คลิปเดิม: โชว์เฟรมแรก รอแตะถ้วยเพื่อรันใหม่
+        } else {
+            web.evaluateJavascript("window.diceResearch&&diceResearch(true)", null)
+            camOverlay.msg = "แตะที่ถ้วยจริงบนภาพกล้องอีกครั้ง"
+            camOverlay.invalidate()
+            resetRealRoll()
+            refreshPanel()
+        }
+    }
+
     private fun prepareVideo(uri: Uri) {
         stopReplay()
         provider?.unbindAll()
@@ -862,6 +886,7 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
                         camOverlay.msg = "เปิดคลิปนี้ไม่ได้"
                     } else {
                         pendingVideo = uri
+                        lastVideoUri = uri
                         frameView.setImageBitmap(b)
                         camOverlay.aspect = b.width.toFloat() / b.height
                         camOverlay.msg = "แตะที่ถ้วยในคลิป เพื่อเริ่มวิเคราะห์"
