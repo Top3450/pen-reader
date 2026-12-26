@@ -957,11 +957,11 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
                         for (yy in 0 until yuv.h) {
                             for (xx in 0 until yuv.w) {
                                 val d = kotlin.math.abs(lum[idx] - pl[idx])
-                                if (d > 22) { sx += xx * d; sy += yy * d; sw += d; cnt++ }
+                                if (d > 16) { sx += xx * d; sy += yy * d; sw += d; cnt++ }
                                 idx++
                             }
                         }
-                        if (cnt > yuv.w * yuv.h / 400 && sw > 0) {
+                        if (cnt > yuv.w * yuv.h / 500 && sw > 0) {
                             mux = (sx / sw).toFloat() / yuv.w
                             muy = (sy / sw).toFloat() / yuv.h
                             if (hasHold) { mux = holdX + 0.6f * (mux - holdX); muy = holdY + 0.6f * (muy - holdY) }
@@ -976,13 +976,14 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
                     prevW = yuv.w
                     prevH = yuv.h
 
-                    // เลือกแหล่งตำแหน่งถ้วย: สี/รูปทรงก่อน ถ้าไม่ได้ ใช้การเคลื่อนไหว
+                    // เลือกแหล่งตำแหน่งถ้วย: ระหว่างเขย่าใช้การเคลื่อนไหวเป็นหลัก (เชื่อถือได้สุด)
+                    // ตัวจับสี/รูปทรงอาจล็อคลายพื้นผิดเป็นถ้วย เลยใช้เฉพาะตอนไม่มีการเคลื่อนไหว
                     val posed: Boolean
                     val pux: Float
                     val puy: Float
                     when {
-                        r != null && r.found -> { posed = true; pux = r.ux; puy = r.uy }
                         mFound -> { posed = true; pux = mux; puy = muy }
+                        r != null && r.found -> { posed = true; pux = r.ux; puy = r.uy }
                         else -> { posed = false; pux = 0f; puy = 0f }
                     }
 
