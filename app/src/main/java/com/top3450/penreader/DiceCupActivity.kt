@@ -8,6 +8,7 @@ import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -146,6 +147,8 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
     private val startVotes = ArrayList<List<Int>>()
     private var startFaces: List<Int>? = null
     private lateinit var startView: TextView
+    private lateinit var ensView: TextView
+    private var lastConf: Double? = null
     private val replayToken = Any()
     private val videoPicker =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -272,6 +275,12 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
             textSize = 15f
             setTextColor(Color.WHITE)
         }
+        ensView = TextView(this).apply {
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(0xFFCFE3FF.toInt())
+            visibility = View.GONE
+        }
         actualView = TextView(this).apply {
             textSize = 15f
             setTextColor(Color.WHITE)
@@ -305,6 +314,7 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
             setBackgroundColor(MainActivity.C_PANEL)
             addView(startView)
             addView(predView)
+            addView(ensView)
             addView(actualView)
             addView(HorizontalScrollView(this@DiceCupActivity).apply {
                 isHorizontalScrollBarEnabled = false
@@ -346,7 +356,7 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
 
     private fun refreshPanel() {
         startView.text = "หน้าเริ่ม: " + (startFaces?.joinToString(" ") ?: "–") + "  (แตะเต๋าในตัวจำลองเพื่อเปลี่ยน)"
-        predView.text = "คาดการณ์ (ภาพ + เสียง): " + fmt(lastPred)
+        predView.text = "คาดการณ์ (จำลองซ้ำหลายรอบ): " + fmt(lastPred)
         actualView.text = if (entering) {
             "ใส่ผลจริง ${entry.size}/$diceCount ลูก: " + (if (entry.isEmpty()) "แตะเลข 1–6" else entry.joinToString(" "))
         } else {
@@ -738,6 +748,7 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
             put("pred", p.sorted().joinToString(" "))
             put("actual", a.sorted().joinToString(" "))
             startFaces?.let { put("start", it.joinToString(" ")) }
+            lastConf?.let { put("conf", it) }
             val f = trialFeatures
             if (f != null) {
                 put("realHits", f.getDouble("realHits"))
@@ -748,6 +759,7 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
             }
         })
         trialFeatures = null
+        lastConf = null
         prefs.edit().putString("trials", arr.toString()).apply()
         lastPred = null
         actual = null
@@ -767,7 +779,7 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
             return
         }
         val df = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-        val sb = StringBuilder("time,dice,start,predicted,actual,matched,sum_pred,sum_actual\n")
+        val sb = StringBuilder("time,dice,start,predicted,confidence,actual,matched,sum_pred,sum_actual\n")
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
             val p = o.getString("pred").split(" ").map { it.toInt() }
@@ -776,6 +788,7 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
                 .append(p.size).append(',')
                 .append(o.optString("start", "")).append(',')
                 .append(p.joinToString(" ")).append(',')
+                .append(if (o.has("conf")) String.format(Locale.US, "%.2f", o.getDouble("conf")) else "").append(',')
                 .append(a.joinToString(" ")).append(',')
                 .append(matches(p, a)).append(',')
                 .append(p.sum()).append(',')
@@ -1279,6 +1292,39 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
                     null
                 }
                 if (research) refreshPanel()
+            }
+        }
+
+        @JavascriptInterface
+        fun onEnsemble(json: String) {
+            runOnUiThread {
+                try {
+                    val o = JSONObject(json)
+                    val probs = o.getJSONArray("probs")
+                    val start = o.getJSONArray("start")
+                    val sb = StringBuilder()
+                    val snd = o.optDouble("sound", -1.0)
+                    sb.append("จำลอง ${o.getInt("total")} รอบ · ใช้ ${o.getInt("kept")} รอบ")
+                    if (snd >= 0) sb.append(String.format(Locale.US, " ที่เสียงตรงสุด (ตรงเฉลี่ย %.0f%%)", snd * 100))
+                    sb.append("\n        หน้า  1    2    3    4    5    6")
+                    var confSum = 0.0
+                    for (k in 0 until probs.length()) {
+                        val pr = probs.getJSONArray(k)
+                        var best = 0
+                        for (v in 1 until 6) if (pr.getDouble(v) > pr.getDouble(best)) best = v
+                        confSum += pr.getDouble(best)
+                        sb.append(String.format(Locale.US, "\nลูก%d(เริ่ม%d)", k + 1, start.getInt(k)))
+                        for (v in 0 until 6) {
+                            val pc = Math.round(pr.getDouble(v) * 100).toInt()
+                            sb.append(if (v == best) String.format(Locale.US, " [%2d]", pc) else String.format(Locale.US, "  %2d ", pc))
+                        }
+                    }
+                    lastConf = if (probs.length() > 0) confSum / probs.length() else null
+                    sb.append("\n[ ] = หน้าที่โอกาสสูงสุด · สุ่มเดา = 17% ต่อหน้า")
+                    ensView.text = sb.toString()
+                    ensView.visibility = View.VISIBLE
+                } catch (e: Exception) {
+                }
             }
         }
 

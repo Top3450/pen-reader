@@ -154,18 +154,21 @@
   };
 
   // ถ้วยทั้งใบเป็นวัตถุเดียวที่ขยับได้ (kinematic): ขยับตามถ้วยจริงในโหมดวิจัย
+  function cupShapes(body) {
+    body.addShape(new CANNON.Box(new CANNON.Vec3(R + 1, 0.5, R + 1)), new CANNON.Vec3(0, -0.5, 0));      // พื้น
+    body.addShape(new CANNON.Box(new CANNON.Vec3(R + 1, 0.5, R + 1)), new CANNON.Vec3(0, H + 0.5, 0));   // ฝา
+    var SEG = 28;
+    for (var i = 0; i < SEG; i++) {
+      var ang = i / SEG * Math.PI * 2;
+      var wq = new CANNON.Quaternion();
+      wq.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), Math.PI / 2 - ang);
+      body.addShape(new CANNON.Box(new CANNON.Vec3(R * Math.tan(Math.PI / SEG) + 0.15, H, 0.5)),
+        new CANNON.Vec3(Math.cos(ang) * (R + 0.5), H / 2, Math.sin(ang) * (R + 0.5)), wq);
+    }
+  }
   var cupBody = new CANNON.Body({ mass: 0, material: matCup });
   cupBody.type = CANNON.Body.KINEMATIC;
-  cupBody.addShape(new CANNON.Box(new CANNON.Vec3(R + 1, 0.5, R + 1)), new CANNON.Vec3(0, -0.5, 0));      // พื้น
-  cupBody.addShape(new CANNON.Box(new CANNON.Vec3(R + 1, 0.5, R + 1)), new CANNON.Vec3(0, H + 0.5, 0));   // ฝา
-  var SEG = 28;
-  for (var i = 0; i < SEG; i++) {
-    var ang = i / SEG * Math.PI * 2;
-    var wq = new CANNON.Quaternion();
-    wq.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), Math.PI / 2 - ang);
-    cupBody.addShape(new CANNON.Box(new CANNON.Vec3(R * Math.tan(Math.PI / SEG) + 0.15, H, 0.5)),
-      new CANNON.Vec3(Math.cos(ang) * (R + 0.5), H / 2, Math.sin(ang) * (R + 0.5)), wq);
-  }
+  cupShapes(cupBody);
   world.add(cupBody);
 
   // ตำแหน่งถ้วยจริงจากกล้อง/คลิป (เมตร ในระนาบภาพ: x ขวา, y ลง)
@@ -304,6 +307,7 @@
     lastValues = null;
     clearResult('แตะเต๋าเพื่อเปลี่ยนหน้าเริ่ม แล้วเขย่า');
     notifyStart();
+    snapshotRest();
   }
 
   function topInfo(body) {
@@ -372,7 +376,8 @@
     d.angularVelocity.x += (Math.random() - 0.5) * 18 * s;
     d.angularVelocity.z += (Math.random() - 0.5) * 18 * s;
     lastShake = performance.now();
-    if (reported) { reported = false; rollStart = lastShake; rollHits = 0; clearResult(''); }
+    if (reported) beginRoll(lastShake, '');
+    if (rec) rec.hits.push((performance.now() - rec.t0) / 1000);
   };
 
   var shakeOffset = new THREE.Vector3();
@@ -408,7 +413,7 @@
     if (pAct && csp > 2.5) {
       lastShake = now;
       nudges = 0;
-      if (reported) { reported = false; rollStart = now; rollHits = 0; clearResult(''); }
+      if (reported) beginRoll(now, '');
       setState('ถ้วยขยับตามของจริง');
     }
     var ax = 0, ay = 0, az = 0, active = false;
@@ -424,12 +429,7 @@
       applyShake(ax, ay, az, dt);
       lastShake = now;
       nudges = 0;
-      if (reported) {
-        reported = false;
-        rollStart = now;
-        rollHits = 0;
-        clearResult(covered ? 'ปิดถ้วยอยู่ เขย่าได้เต็มที่' : '');
-      }
+      if (reported) beginRoll(now, covered ? 'ปิดถ้วยอยู่ เขย่าได้เต็มที่' : '');
       setState('กำลังเขย่า…');
     }
     // เสียงดังเป็นจังหวะ (เช่นเคาะโต๊ะ) = เต๋าเด้ง
@@ -443,12 +443,17 @@
         d.body.angularVelocity.z += (Math.random() - 0.5) * 20 * sound;
       });
       lastShake = now;
-      if (reported) { reported = false; rollStart = now; rollHits = 0; clearResult(''); }
+      if (reported) beginRoll(now, '');
       setState('ได้ยินเสียง: เต๋าเด้ง');
     }
     soundPrev = sound;
 
     world.step(1 / 120, dt, 4);
+    if (rec && !reported) {
+      var tt = (now - rec.t0) / 1000;
+      rec.pose.push([tt, cupBody.position.x, cupBody.position.y]);
+      if (active) rec.acc.push([tt, ax, ay, az, dt]);
+    }
 
     // รอจนเต๋านิ่ง แล้วอ่านหน้าบน
     if (!reported && now - lastShake > 350) {
@@ -478,7 +483,12 @@
               }));
             } catch (e) { }
           }
-          if (window.Android && window.Android.onPrediction) {
+          var finished = rec;
+          rec = null;
+          setTimeout(snapshotRest, 50);
+          if (research && finished && finished.start && finished.start.length === dice.length) {
+            analyzeRoll(finished);
+          } else if (window.Android && window.Android.onPrediction) {
             try { window.Android.onPrediction(JSON.stringify(lastValues)); } catch (e) { }
           }
           if (covered) {
@@ -493,6 +503,135 @@
         }
       }
     }
+  }
+
+  // ---------- วิเคราะห์หลายรอบ: จำลองซ้ำด้วยการขยับถ้วยชุดเดิม ค่าที่ไม่รู้ต่างกันเล็กน้อย ----------
+  var ENS_N = 64, rec = null, restState = null;
+  function snapshotRest() {
+    restState = dice.map(function (d) {
+      return {
+        p: [d.body.position.x - cupBody.position.x, d.body.position.y - cupBody.position.y, d.body.position.z],
+        q: [d.body.quaternion.x, d.body.quaternion.y, d.body.quaternion.z, d.body.quaternion.w],
+        face: topInfo(d.body).value
+      };
+    });
+  }
+  function beginRoll(now, hint) {
+    reported = false;
+    rollStart = now;
+    rollHits = 0;
+    clearResult(hint);
+    rec = { t0: now, pose: [], acc: [], hits: [], start: restState ? restState.slice() : null };
+  }
+  function gauss() { return Math.sqrt(-2 * Math.log(Math.random() + 1e-12)) * Math.cos(2 * Math.PI * Math.random()); }
+  function soundScore(h1, h2) {
+    var m = 0, j = 0;
+    for (var a = 0; a < h1.length; a++) {
+      var t = h1[a];
+      while (j < h2.length && h2[j] < t - 0.03) j++;
+      if (j < h2.length && Math.abs(h2[j] - t) <= 0.03) { m++; j++; }
+    }
+    return 2 * m / (h1.length + h2.length + 1e-9);
+  }
+  function runOne(r) {
+    var w = new CANNON.World();
+    w.gravity.set(0, -40, 0);
+    w.broadphase = new CANNON.NaiveBroadphase();
+    w.solver.iterations = 10;
+    var mc = new CANNON.Material('c2'), md = new CANNON.Material('d2');
+    w.addContactMaterial(new CANNON.ContactMaterial(mc, md, { friction: P.fric, restitution: P.rest }));
+    w.addContactMaterial(new CANNON.ContactMaterial(md, md, { friction: P.fric * 0.7, restitution: P.rest * 0.85 }));
+    var cb = new CANNON.Body({ mass: 0, material: mc });
+    cb.type = CANNON.Body.KINEMATIC;
+    cupShapes(cb);
+    w.add(cb);
+    var p0 = r.pose.length ? r.pose[0] : [0, 0, 0];
+    cb.position.set(p0[1], p0[2], 0);
+    var n = r.start.length, sc = n > 6 ? 0.72 : 1, t = 0, last = -1, hits = [], bodies = [];
+    r.start.forEach(function (st) {
+      var b = new CANNON.Body({ mass: 1, material: md, linearDamping: P.damp, angularDamping: P.damp });
+      b.addShape(new CANNON.Box(new CANNON.Vec3(HALF * sc, HALF * sc, HALF * sc)));
+      // สิ่งที่ไม่รู้แน่ชัด: ตำแหน่งคลาด ~2 มม., มุมหมุนรอบแนวตั้งคลาด ±15°
+      var qy = new CANNON.Quaternion();
+      qy.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), (Math.random() - 0.5) * 0.52);
+      var q = qy.mult(new CANNON.Quaternion(st.q[0], st.q[1], st.q[2], st.q[3]));
+      b.position.set(p0[1] + st.p[0] + gauss() * 0.12, p0[2] + st.p[1], st.p[2] + gauss() * 0.12);
+      b.quaternion.set(q.x, q.y, q.z, q.w);
+      b.addEventListener('collide', function (e) {
+        var v = 0;
+        try { v = Math.abs(e.contact.getImpactVelocityAlongNormal()); } catch (er) { }
+        if (v > 4 && t - last > 0.045) { hits.push(t); last = t; }
+      });
+      w.add(b);
+      bodies.push(b);
+    });
+    var dt = 1 / 120, pi = 0, ai = 0, calm = 0;
+    var dur = Math.max(r.pose.length ? r.pose[r.pose.length - 1][0] : 0, r.acc.length ? r.acc[r.acc.length - 1][0] : 0);
+    var end = dur + 3;
+    while (t < end) {
+      if (r.pose.length) {
+        var tn = t + dt;
+        while (pi < r.pose.length - 1 && r.pose[pi + 1][0] <= tn) pi++;
+        var a0 = r.pose[pi], a1 = r.pose[Math.min(pi + 1, r.pose.length - 1)];
+        var k = a1[0] > a0[0] ? Math.max(0, Math.min(1, (tn - a0[0]) / (a1[0] - a0[0]))) : 0;
+        var tx = a0[1] + (a1[1] - a0[1]) * k, ty = a0[2] + (a1[2] - a0[2]) * k;
+        cb.velocity.set((tx - cb.position.x) / dt, (ty - cb.position.y) / dt, 0);
+      }
+      while (ai < r.acc.length && r.acc[ai][0] <= t) {
+        var s = r.acc[ai], mag = Math.sqrt(s[1] * s[1] + s[2] * s[2] + s[3] * s[3]), fdt = s[4];
+        bodies.forEach(function (b) {
+          b.velocity.x += -s[1] * P.gain * fdt;
+          b.velocity.y += -s[2] * P.gain * fdt * 0.4 + mag * 0.9 * fdt;
+          b.velocity.z += -s[3] * P.gain * fdt;
+          b.angularVelocity.x += (Math.random() - 0.5) * mag * 16 * fdt;
+          b.angularVelocity.y += (Math.random() - 0.5) * mag * 16 * fdt;
+          b.angularVelocity.z += (Math.random() - 0.5) * mag * 16 * fdt;
+        });
+        ai++;
+      }
+      w.step(dt);
+      t += dt;
+      if (t > dur) {
+        var still = bodies.every(function (b) { return b.velocity.norm() < 0.2 && b.angularVelocity.norm() < 0.4; });
+        calm = still ? calm + dt : 0;
+        if (calm > 0.5) break;
+      }
+    }
+    return { faces: bodies.map(function (b) { return topInfo(b).value; }), hits: hits };
+  }
+  function analyzeRoll(r) {
+    var res = [], i = 0;
+    $('hint').textContent = 'กำลังจำลองซ้ำ 0/' + ENS_N + ' รอบ…';
+    (function batch() {
+      var until = performance.now() + 35;
+      while (i < ENS_N && performance.now() < until) { res.push(runOne(r)); i++; }
+      if (i < ENS_N) {
+        $('hint').textContent = 'กำลังจำลองซ้ำ ' + i + '/' + ENS_N + ' รอบ…';
+        setTimeout(batch, 0);
+        return;
+      }
+      var keep = res, avg = -1;
+      if (r.hits.length >= 3) {
+        res.forEach(function (x) { x.score = soundScore(r.hits, x.hits); });
+        keep = res.slice().sort(function (a, b) { return b.score - a.score; }).slice(0, Math.max(8, Math.floor(res.length / 2)));
+        avg = keep.reduce(function (sum, x) { return sum + x.score; }, 0) / keep.length;
+      }
+      var probs = r.start.map(function () { return [0, 0, 0, 0, 0, 0]; });
+      keep.forEach(function (x) { x.faces.forEach(function (f, k) { probs[k][f - 1] += 1 / keep.length; }); });
+      var pick = probs.map(function (pr) { var m = 0; for (var v = 1; v < 6; v++) if (pr[v] > pr[m]) m = v; return m + 1; });
+      var conf = probs.map(function (pr, k) { return pr[pick[k] - 1]; });
+      $('hint').textContent = 'คาดการณ์จาก ' + keep.length + ' รอบ: ' + pick.join(' + ') +
+        ' (มั่นใจ ' + conf.map(function (c) { return Math.round(c * 100) + '%'; }).join(', ') + ')';
+      if (window.Android) {
+        try {
+          if (window.Android.onEnsemble) window.Android.onEnsemble(JSON.stringify({
+            probs: probs, start: r.start.map(function (st) { return st.face; }), total: res.length, kept: keep.length, sound: avg
+          }));
+          if (window.Android.onPrediction) window.Android.onPrediction(JSON.stringify(pick));
+        } catch (e) { }
+      }
+      window.__lastEnsemble = { probs: probs, pick: pick, kept: keep.length, sound: avg };
+    })();
   }
 
   // ---------- แตะเต๋า = เปลี่ยนหน้าบน (ตอนเต๋านิ่ง) ----------
@@ -518,6 +657,7 @@
     clearResult('หน้าเริ่ม: ' + currentFaces().join(' ') + ' · เขย่าได้เลย');
     setState('ตั้งหน้าเริ่มแล้ว');
     notifyStart();
+    snapshotRest();
   });
 
   // ---------- ไมค์รับเสียงภายนอก ----------
