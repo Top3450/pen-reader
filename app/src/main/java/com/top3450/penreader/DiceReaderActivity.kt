@@ -59,7 +59,7 @@ class DiceReaderActivity : ComponentActivity() {
 
     private lateinit var previewView: PreviewView
     private lateinit var imageView: ImageView
-    private lateinit var overlay: DiceOverlay
+    private lateinit var diceOverlay: DiceOverlay
     private lateinit var resultView: TextView
     private lateinit var subView: TextView
     private lateinit var clipRow: LinearLayout
@@ -134,12 +134,12 @@ class DiceReaderActivity : ComponentActivity() {
             setBackgroundColor(Color.BLACK)
             visibility = View.GONE
         }
-        overlay = DiceOverlay(this)
+        diceOverlay = DiceOverlay(this)
         val stage = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             addView(previewView, FrameLayout.LayoutParams(match, match))
             addView(imageView, FrameLayout.LayoutParams(match, match))
-            addView(overlay, FrameLayout.LayoutParams(match, match))
+            addView(diceOverlay, FrameLayout.LayoutParams(match, match))
         }
         root.addView(stage, LinearLayout.LayoutParams(match, 0, 1f))
 
@@ -343,9 +343,9 @@ class DiceReaderActivity : ComponentActivity() {
 
     private fun onLive(dice: List<Die>, aspect: Float) {
         if (!liveMode) return
-        overlay.aspect = aspect
-        overlay.dice = dice
-        overlay.invalidate()
+        diceOverlay.aspect = aspect
+        diceOverlay.dice = dice
+        diceOverlay.invalidate()
         val key = dice.map { it.value }.sorted().joinToString(",")
         history.addLast(key)
         while (history.size > 8) history.removeFirst()
@@ -367,8 +367,8 @@ class DiceReaderActivity : ComponentActivity() {
         imageView.setImageDrawable(null)
         imageView.visibility = View.GONE
         previewView.visibility = View.VISIBLE
-        overlay.dice = emptyList()
-        overlay.invalidate()
+        diceOverlay.dice = emptyList()
+        diceOverlay.invalidate()
         history.clear()
         updateLabels()
         showResult(emptyList(), "ส่องกล้องให้เห็นหน้าเต๋าชัด ๆ")
@@ -432,8 +432,8 @@ class DiceReaderActivity : ComponentActivity() {
         previewView.visibility = View.GONE
         imageView.visibility = View.VISIBLE
         imageView.setImageDrawable(null)
-        overlay.dice = emptyList()
-        overlay.invalidate()
+        diceOverlay.dice = emptyList()
+        diceOverlay.invalidate()
         updateLabels()
         val type = contentResolver.getType(uri) ?: ""
         if (type.startsWith("image")) {
@@ -520,9 +520,9 @@ class DiceReaderActivity : ComponentActivity() {
         if (i !in frames.indices) return
         val f = frames[i]
         imageView.setImageBitmap(f.bmp)
-        overlay.aspect = f.bmp.width.toFloat() / f.bmp.height
-        overlay.dice = f.dice
-        overlay.invalidate()
+        diceOverlay.aspect = f.bmp.width.toFloat() / f.bmp.height
+        diceOverlay.dice = f.dice
+        diceOverlay.invalidate()
         if (frames.size > 1 || clipRow.visibility == View.VISIBLE) {
             val sec = f.timeMs / 1000f
             clipLabel.text = "เฟรม ${i + 1}/${frames.size} · %.1f วิ · %s".format(sec, format(f.dice.map { it.value }))
