@@ -508,6 +508,20 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
 
     // ---------------- ผลจริง ----------------
 
+    /** อ่านหน้าบนของเต๋าจากภาพสี (แม่นกับเต๋าสีอ่อนบนพื้นสว่าง) ถ้าไม่ได้ค่อยใช้ตัวนับแต้มเดิม */
+    private fun readTop(px: IntArray, w: Int, h: Int): List<Int> {
+        val t = TopFaceReader.read(px, w, h, 6).map { it.value }
+        if (t.isNotEmpty()) return t.sorted()
+        val lum = IntArray(w * h)
+        for (i in px.indices) {
+            val c = px[i]
+            lum[i] = (((c shr 16) and 0xFF) * 77 + ((c shr 8) and 0xFF) * 150 + (c and 0xFF) * 29) shr 8
+        }
+        var d = DiceDetector.detect(lum, w, h, true, 18)
+        if (d.isEmpty()) d = DiceDetector.detect(lum, w, h, false, 18)
+        return d.map { it.value }.sorted()
+    }
+
     private fun readDice(img: ImageProxy): List<Int> {
         val plane = img.planes[0]
         val buf = plane.buffer
@@ -991,14 +1005,10 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
                         sAy = 0f
                     }
                     if (t < 1000L) {   // หน้าเริ่ม: ช่วง ~1 วินาทีแรกก่อนปิดฝา
-                        var d0 = DiceDetector.detect(yuv.lum, yuv.w, yuv.h, true, 18)
-                        if (d0.isEmpty()) d0 = DiceDetector.detect(yuv.lum, yuv.w, yuv.h, false, 18)
-                        sVotes.add(d0.map { it.value }.sorted())
+                        sVotes.add(readTop(px, b.width, b.height))
                     }
                     if (t > dur - 1200L) {   // ผลจริง: ช่วง ~1 วินาทีท้ายคลิปตอนเปิดฝา
-                        var d = DiceDetector.detect(yuv.lum, yuv.w, yuv.h, true, 18)
-                        if (d.isEmpty()) d = DiceDetector.detect(yuv.lum, yuv.w, yuv.h, false, 18)
-                        votes.add(d.map { it.value }.sorted())
+                        votes.add(readTop(px, b.width, b.height))
                     }
                     // เก็บภาพไว้เล่นย้อนบางเฟรม (คุมหน่วยความจำ) แต่คำนวณการขยับจากทุกเฟรม
                     var disp: Bitmap? = null

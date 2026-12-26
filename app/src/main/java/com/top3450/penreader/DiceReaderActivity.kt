@@ -387,6 +387,9 @@ class DiceReaderActivity : ComponentActivity() {
         val px = IntArray(sw * sh)
         small.getPixels(px, 0, sw, 0, 0, sw, sh)
         if (small !== bmp) small.recycle()
+        // ตัวอ่านหน้าบนแบบ 3 มิติก่อน (แม่นกับเต๋าสีอ่อนบนพื้นสว่าง) ถ้าไม่เจอค่อยใช้ตัวนับแต้มเดิม
+        val top = TopFaceReader.read(px, sw, sh, 6)
+        if (top.isNotEmpty()) return top
         val lum = IntArray(sw * sh)
         for (i in px.indices) {
             val c = px[i]
