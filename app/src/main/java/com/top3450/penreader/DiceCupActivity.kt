@@ -445,6 +445,7 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
         // สมมติภาพสูงราว 0.4 ม. ที่ระยะถ้วย
         val x = r.ux * r.aspect * 0.4f
         val y = r.uy * 0.4f
+        web.evaluateJavascript(String.format(Locale.US, "window.diceCupPose&&diceCupPose(%.4f,%.4f)", x, y), null)
         if (!pX.isNaN()) {
             val dt = max(1L, r.t - tPrev) / 1000f
             val nvx = (x - pX) / dt
@@ -457,7 +458,6 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
             vY = nvy
             val sx = aXs.coerceIn(-40f, 40f)
             val sy = (-aYs).coerceIn(-40f, 40f)   // ภาพแกน y ชี้ลง โลกแกน y ชี้ขึ้น
-            web.evaluateJavascript(String.format(Locale.US, "window.diceMotion&&diceMotion(%.3f,%.3f,0)", sx, sy), null)
             if (hypot(sx, sy) > 1.6f) {
                 if (rollStartReal == 0L) rollStartReal = r.t
                 lastRealMotion = r.t
@@ -833,8 +833,8 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
             try {
                 mmr.setDataSource(this, uri)
                 val dur = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                val count = (dur / 100L).coerceIn(1L, 220L).toInt()
-                val stepMs = if (count > 1) dur / count else 100L
+                val count = (dur / 66L).coerceIn(1L, 300L).toInt()
+                val stepMs = if (count > 1) dur / count else 66L
                 vt.requestPick(dx, dy)
                 var mpx = Float.NaN
                 var mpy = 0f
@@ -938,8 +938,9 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
                 if (f.found) {
                     camOverlay.px = f.ux
                     camOverlay.py = f.uy
+                    val asp = f.bmp.width.toFloat() / f.bmp.height
                     web.evaluateJavascript(
-                        String.format(Locale.US, "window.diceMotion&&diceMotion(%.3f,%.3f,0)", f.ax, f.ay), null
+                        String.format(Locale.US, "window.diceCupPose&&diceCupPose(%.4f,%.4f)", f.ux * asp * 0.4f, f.uy * 0.4f), null
                     )
                 }
                 camOverlay.invalidate()

@@ -153,25 +153,35 @@
     } catch (e) { }
   };
 
-  function staticPlane(axisX, angle, y) {
-    var b = new CANNON.Body({ mass: 0, material: matCup });
-    b.addShape(new CANNON.Plane());
-    b.quaternion.setFromAxisAngle(new CANNON.Vec3(1, 0, 0), angle);
-    b.position.set(0, y, 0);
-    world.add(b);
-    return b;
-  }
-  staticPlane(true, -Math.PI / 2, 0);   // พื้น (หันขึ้น)
-  staticPlane(true, Math.PI / 2, H);    // ฝา (หันลง) กันเต๋ากระเด็นออก
+  // ถ้วยทั้งใบเป็นวัตถุเดียวที่ขยับได้ (kinematic): ขยับตามถ้วยจริงในโหมดวิจัย
+  var cupBody = new CANNON.Body({ mass: 0, material: matCup });
+  cupBody.type = CANNON.Body.KINEMATIC;
+  cupBody.addShape(new CANNON.Box(new CANNON.Vec3(R + 1, 0.5, R + 1)), new CANNON.Vec3(0, -0.5, 0));      // พื้น
+  cupBody.addShape(new CANNON.Box(new CANNON.Vec3(R + 1, 0.5, R + 1)), new CANNON.Vec3(0, H + 0.5, 0));   // ฝา
   var SEG = 28;
   for (var i = 0; i < SEG; i++) {
     var ang = i / SEG * Math.PI * 2;
-    var wb = new CANNON.Body({ mass: 0, material: matCup });
-    wb.addShape(new CANNON.Box(new CANNON.Vec3(R * Math.tan(Math.PI / SEG) + 0.15, H, 0.5)));
-    wb.position.set(Math.cos(ang) * (R + 0.5), H / 2, Math.sin(ang) * (R + 0.5));
-    wb.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), Math.PI / 2 - ang);
-    world.add(wb);
+    var wq = new CANNON.Quaternion();
+    wq.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), Math.PI / 2 - ang);
+    cupBody.addShape(new CANNON.Box(new CANNON.Vec3(R * Math.tan(Math.PI / SEG) + 0.15, H, 0.5)),
+      new CANNON.Vec3(Math.cos(ang) * (R + 0.5), H / 2, Math.sin(ang) * (R + 0.5)), wq);
   }
+  world.add(cupBody);
+
+  // ตำแหน่งถ้วยจริงจากกล้อง/คลิป (เมตร ในระนาบภาพ: x ขวา, y ลง)
+  var pose = { x: 0, y: 0, t: -1e9, ox: null, oy: 0, dt: 0.05, tau: 0.05 };
+  var POSE_SCALE = 66;   // ถ้วยจริงรัศมี ~4.5 ซม. = ถ้วยจำลองรัศมี 3 หน่วย
+  window.diceCupPose = function (mx, my) {
+    var now = performance.now();
+    if (pose.ox === null || now - pose.t > 600) { pose.ox = mx; pose.oy = my; }
+    else pose.dt += (Math.min(0.2, (now - pose.t) / 1000) - pose.dt) * 0.2;
+    pose.ox += (mx - pose.ox) * 0.01;   // ค่อย ๆ ดึงจุดกึ่งกลางกลับ ให้ถ้วยอยู่กลางจอเมื่อหยุด
+    pose.oy += (my - pose.oy) * 0.01;
+    pose.x = (mx - pose.ox) * POSE_SCALE;
+    pose.y = -(my - pose.oy) * POSE_SCALE;
+    pose.tau = Math.max(0.03, Math.min(0.12, pose.dt * 0.8));
+    pose.t = now;
+  };
 
   // ---------- เสียงกระทบ + สั่น ----------
   var soundOn = store.get('dice.sound', true);
@@ -302,8 +312,9 @@
     research = !!on;
     $('title').textContent = research ? 'ถ้วยเต๋า: โหมดวิจัย' : 'ถ้วยเต๋าเสมือน';
     $('res').classList.toggle('on', research);
-    clearResult(research ? 'เขย่าถ้วยจริงหน้ากล้อง แอพจำลองจากภาพ + เสียง' : 'เขย่ามือถือ หรือกดปุ่ม เขย่า');
+    clearResult(research ? 'เขย่าถ้วยจริงหน้ากล้อง ถ้วยจำลองจะขยับตาม' : 'เขย่ามือถือ หรือกดปุ่ม เขย่า');
     reported = true;
+    resize();
   };
   // เสียงกระทบหนึ่งครั้ง (ตรวจจากไมค์) = เต๋าลูกหนึ่งชนผนัง
   window.diceHit = function (strength) {
@@ -342,6 +353,20 @@
   }
 
   function step(dt, now) {
+    var pAct = now - pose.t < 400;
+    var tx = pAct ? Math.max(-4, Math.min(4, pose.x)) : 0;
+    var ty = pAct ? Math.max(-0.5, Math.min(3, pose.y)) : 0;
+    var tau = pAct ? pose.tau : 0.15;
+    var cvx = (tx - cupBody.position.x) / tau, cvy = (ty - cupBody.position.y) / tau;
+    var csp = Math.sqrt(cvx * cvx + cvy * cvy);
+    if (csp > 50) { cvx *= 50 / csp; cvy *= 50 / csp; csp = 50; }
+    cupBody.velocity.set(cvx, cvy, 0);
+    if (pAct && csp > 2.5) {
+      lastShake = now;
+      nudges = 0;
+      if (reported) { reported = false; rollStart = now; rollHits = 0; clearResult(''); }
+      setState('ถ้วยขยับตามของจริง');
+    }
     var ax = 0, ay = 0, az = 0, active = false;
     if (now < autoUntil) {
       var t = now / 1000;
@@ -432,7 +457,7 @@
     camera.aspect = w / h;
     var vf = camera.fov * Math.PI / 180;
     var hf = 2 * Math.atan(Math.tan(vf / 2) * camera.aspect);
-    var need = R + 1.3;
+    var need = R + 1.3 + (research ? 3 : 0);
     var dist = Math.max(need / Math.tan(hf / 2), (H + 2.6) / Math.tan(vf / 2));
     var dir = new THREE.Vector3(0, 0.78, 0.63).normalize();
     camera.position.copy(target).addScaledVector(dir, dist);
@@ -486,7 +511,7 @@
     step(dt, now);
     shakeOffset.multiplyScalar(Math.pow(0.02, dt));
     shakeOffset.clampLength(0, 0.35);
-    cup.position.copy(shakeOffset);
+    cup.position.set(cupBody.position.x + shakeOffset.x, cupBody.position.y + shakeOffset.y, cupBody.position.z + shakeOffset.z);
     dice.forEach(function (d) {
       d.mesh.position.set(d.body.position.x + shakeOffset.x, d.body.position.y + shakeOffset.y, d.body.position.z + shakeOffset.z);
       d.mesh.quaternion.set(d.body.quaternion.x, d.body.quaternion.y, d.body.quaternion.z, d.body.quaternion.w);
