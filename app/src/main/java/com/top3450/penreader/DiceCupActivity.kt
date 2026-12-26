@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.hardware.Sensor
@@ -14,8 +15,13 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.media.AudioFormat
 import android.media.AudioRecord
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import android.media.MediaRecorder
 import android.os.Build
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -32,6 +38,7 @@ import android.webkit.WebView
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -49,6 +56,8 @@ import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -108,6 +117,21 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
     private var aXs = 0f
     private var aYs = 0f
     private val chanceCache = HashMap<Int, DoubleArray>()
+
+    // ---- วิเคราะห์จากคลิป ----
+    private class VFrame(
+        val tMs: Long, val bmp: Bitmap, val found: Boolean,
+        val ux: Float, val uy: Float, val ax: Float, val ay: Float
+    )
+    private lateinit var frameView: ImageView
+    private var pendingVideo: Uri? = null
+    private var videoTruth: List<Int>? = null
+    @Volatile private var analyzing = false
+    private val replayToken = Any()
+    private val videoPicker =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) prepareVideo(uri)
+        }
 
     private val micPerm =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
@@ -188,14 +212,24 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
             setBackgroundColor(Color.BLACK)
         }
         camOverlay = CamOverlay(this) { dx, dy ->
-            tracker.requestPick(dx, dy)
-            camOverlay.msg = ""
-            camOverlay.invalidate()
+            if (pendingVideo != null) {
+                startVideoAnalysis(dx, dy)
+            } else if (frameView.visibility != View.VISIBLE) {
+                tracker.requestPick(dx, dy)
+                camOverlay.msg = ""
+                camOverlay.invalidate()
+            }
+        }
+        frameView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(Color.BLACK)
+            visibility = View.GONE
         }
         camFrame = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             visibility = View.GONE
             addView(previewView, FrameLayout.LayoutParams(match, match))
+            addView(frameView, FrameLayout.LayoutParams(match, match))
             addView(camOverlay, FrameLayout.LayoutParams(match, match))
         }
         root.addView(camFrame, LinearLayout.LayoutParams(match, 0, 0.85f))
@@ -215,6 +249,8 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
         }
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            addView(btn("อัปโหลดคลิป") { if (!analyzing) videoPicker.launch(arrayOf("video/*")) })
+            addView(btn("กล้องสด") { goLiveCam() })
             addView(btn("อ่านผลจริงจากกล้อง") { startTruthRead() })
             addView(btn("ใส่ผลจริงเอง") { toggleEntry() })
             addView(btn("บันทึกผล") { saveTrial() })
@@ -289,6 +325,11 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
         camFrame.visibility = if (on) View.VISIBLE else View.GONE
         panel.visibility = if (on) View.VISIBLE else View.GONE
         web.evaluateJavascript("window.diceResearch&&diceResearch($on)", null)
+        stopReplay()
+        pendingVideo = null
+        videoTruth = null
+        frameView.visibility = View.GONE
+        previewView.visibility = View.VISIBLE
         if (on) {
             sensors.unregisterListener(this)
             camOverlay.msg = "แตะที่ถ้วยจริงบนภาพกล้อง"
@@ -432,6 +473,10 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
     }
 
     private fun startTruthRead() {
+        if (frameView.visibility == View.VISIBLE) {
+            Toast.makeText(this, "กด กล้องสด ก่อน แล้วส่องเต๋าที่เปิดถ้วยแล้ว", Toast.LENGTH_SHORT).show()
+            return
+        }
         entering = false
         entryRow.visibility = View.GONE
         truthVotes.clear()
@@ -597,6 +642,323 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
         startActivity(Intent.createChooser(send, "ส่งออกผลทดลอง"))
     }
 
+    // ---------------- วิเคราะห์จากคลิป ----------------
+
+    private fun frameAt(mmr: MediaMetadataRetriever, tMs: Long): Bitmap? {
+        val raw = if (Build.VERSION.SDK_INT >= 27) {
+            mmr.getScaledFrameAtTime(tMs * 1000, MediaMetadataRetriever.OPTION_CLOSEST, 320, 320)
+        } else {
+            mmr.getFrameAtTime(tMs * 1000, MediaMetadataRetriever.OPTION_CLOSEST)
+        } ?: return null
+        val m = max(raw.width, raw.height)
+        if (m <= 320) return raw
+        val k = 320f / m
+        return Bitmap.createScaledBitmap(raw, max(2, (raw.width * k).toInt()), max(2, (raw.height * k).toInt()), true)
+    }
+
+    private fun stopReplay() {
+        main.removeCallbacksAndMessages(replayToken)
+    }
+
+    private fun goLiveCam() {
+        stopReplay()
+        pendingVideo = null
+        videoTruth = null
+        frameView.setImageDrawable(null)
+        frameView.visibility = View.GONE
+        previewView.visibility = View.VISIBLE
+        camOverlay.hasTarget = false
+        camOverlay.msg = "แตะที่ถ้วยจริงบนภาพกล้อง"
+        camOverlay.invalidate()
+        lastPred = null
+        actual = null
+        refreshPanel()
+        if (provider != null) bindCamera() else startCamera()
+    }
+
+    private fun prepareVideo(uri: Uri) {
+        stopReplay()
+        provider?.unbindAll()
+        previewView.visibility = View.GONE
+        frameView.visibility = View.VISIBLE
+        frameView.setImageDrawable(null)
+        camOverlay.hasTarget = false
+        camOverlay.msg = "กำลังเปิดคลิป…"
+        camOverlay.invalidate()
+        lastPred = null
+        actual = null
+        videoTruth = null
+        refreshPanel()
+        Thread {
+            val mmr = MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(this, uri)
+                val b = frameAt(mmr, 0L)
+                main.post {
+                    if (b == null) {
+                        camOverlay.msg = "เปิดคลิปนี้ไม่ได้"
+                    } else {
+                        pendingVideo = uri
+                        frameView.setImageBitmap(b)
+                        camOverlay.aspect = b.width.toFloat() / b.height
+                        camOverlay.msg = "แตะที่ถ้วยในคลิป เพื่อเริ่มวิเคราะห์"
+                        actualView.text = "แตะที่ถ้วยในภาพด้านบน"
+                    }
+                    camOverlay.invalidate()
+                }
+            } catch (e: Exception) {
+                main.post {
+                    camOverlay.msg = "เปิดคลิปนี้ไม่ได้"
+                    camOverlay.invalidate()
+                }
+            } finally {
+                try { mmr.release() } catch (e: Exception) { }
+            }
+        }.start()
+    }
+
+    /** อ่านทั้งคลิป: ตามรอยถ้วย -> ความเร่ง, ฟังเสียงกระทบ, อ่านแต้มเต๋าจากท้ายคลิป แล้วเล่นเข้าแบบจำลอง */
+    private fun startVideoAnalysis(dx: Float, dy: Float) {
+        val uri = pendingVideo ?: return
+        pendingVideo = null
+        analyzing = true
+        camOverlay.msg = ""
+        camOverlay.invalidate()
+        actualView.text = "กำลังวิเคราะห์ภาพในคลิป…"
+        Thread {
+            val results = ArrayList<TrackResult>()
+            val vt = ColorTracker { results.add(it) }
+            val frames = ArrayList<VFrame>()
+            val votes = ArrayList<List<Int>>()
+            var onsets: List<Pair<Long, Float>> = emptyList()
+            val mmr = MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(this, uri)
+                val dur = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                val count = (dur / 100L).coerceIn(1L, 220L).toInt()
+                val stepMs = if (count > 1) dur / count else 100L
+                vt.requestPick(dx, dy)
+                var mpx = Float.NaN
+                var mpy = 0f
+                var mvx = 0f
+                var mvy = 0f
+                var mtp = 0L
+                var sAx = 0f
+                var sAy = 0f
+                for (i in 0 until count) {
+                    val t = i * stepMs
+                    val b = frameAt(mmr, t) ?: continue
+                    val px = IntArray(b.width * b.height)
+                    b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
+                    val yuv = YuvUtil.fromArgb(px, b.width, b.height)
+                    results.clear()
+                    vt.processRaw(
+                        yuv.w, yuv.h, 0,
+                        ByteBuffer.wrap(yuv.y), ByteBuffer.wrap(yuv.u), ByteBuffer.wrap(yuv.v),
+                        yuv.w, 1, yuv.w / 2, 1, t
+                    )
+                    val r = results.lastOrNull()
+                    var ax = 0f
+                    var ay = 0f
+                    if (r != null && r.found) {
+                        val x = r.ux * r.aspect * 0.4f
+                        val y = r.uy * 0.4f
+                        if (!mpx.isNaN()) {
+                            val dt = max(1L, t - mtp) / 1000f
+                            val nvx = (x - mpx) / dt
+                            val nvy = (y - mpy) / dt
+                            sAx += 0.5f * ((nvx - mvx) / dt - sAx)
+                            sAy += 0.5f * ((nvy - mvy) / dt - sAy)
+                            mvx = nvx
+                            mvy = nvy
+                            ax = sAx.coerceIn(-40f, 40f)
+                            ay = (-sAy).coerceIn(-40f, 40f)
+                        } else {
+                            mvx = 0f
+                            mvy = 0f
+                        }
+                        mpx = x
+                        mpy = y
+                        mtp = t
+                    } else {
+                        mpx = Float.NaN
+                        sAx = 0f
+                        sAy = 0f
+                    }
+                    if (i >= count - 30) {
+                        var d = DiceDetector.detect(yuv.lum, yuv.w, yuv.h, true, 18)
+                        if (d.isEmpty()) d = DiceDetector.detect(yuv.lum, yuv.w, yuv.h, false, 18)
+                        votes.add(d.map { it.value }.sorted())
+                    }
+                    val dw = 240
+                    val dh = max(1, b.height * dw / b.width)
+                    val small = Bitmap.createScaledBitmap(b, dw, dh, true)
+                    val disp = small.copy(Bitmap.Config.RGB_565, false)
+                    if (small !== b) small.recycle()
+                    frames.add(VFrame(t, disp, r?.found == true, r?.ux ?: 0f, r?.uy ?: 0f, ax, ay))
+                    val done = i + 1
+                    main.post { actualView.text = "กำลังวิเคราะห์ภาพในคลิป… $done/$count" }
+                }
+                main.post { actualView.text = "กำลังฟังเสียงในคลิป…" }
+                onsets = try { audioOnsets(uri) } catch (e: Exception) { emptyList() }
+            } catch (e: Exception) {
+                main.post { actualView.text = "วิเคราะห์คลิปไม่ได้: ${e.message}" }
+            } finally {
+                try { mmr.release() } catch (e: Exception) { }
+            }
+            val truth = votes.filter { it.isNotEmpty() }
+                .groupingBy { it.joinToString(",") }.eachCount()
+                .maxByOrNull { it.value }?.key?.split(",")?.map { it.toInt() }
+            val tracked = frames.count { it.found }
+            main.post {
+                analyzing = false
+                if (frames.isEmpty()) return@post
+                startReplay(frames, onsets, truth, tracked)
+            }
+        }.start()
+    }
+
+    private fun startReplay(frames: List<VFrame>, onsets: List<Pair<Long, Float>>, truth: List<Int>?, tracked: Int) {
+        stopReplay()
+        videoTruth = truth
+        lastPred = null
+        actual = null
+        refreshPanel()
+        actualView.text = "กำลังเล่นคลิปเข้าแบบจำลอง… (จับถ้วยได้ $tracked/${frames.size} เฟรม, เสียงกระทบ ${onsets.size} ครั้ง)"
+        web.evaluateJavascript("window.diceResearch&&diceResearch(true)", null)
+        camOverlay.hasTarget = true
+        val t0 = SystemClock.uptimeMillis() + 400
+        for (f in frames) {
+            main.postAtTime({
+                frameView.setImageBitmap(f.bmp)
+                camOverlay.aspect = f.bmp.width.toFloat() / f.bmp.height
+                camOverlay.found = f.found
+                if (f.found) {
+                    camOverlay.px = f.ux
+                    camOverlay.py = f.uy
+                    web.evaluateJavascript(
+                        String.format(Locale.US, "window.diceMotion&&diceMotion(%.3f,%.3f,0)", f.ax, f.ay), null
+                    )
+                }
+                camOverlay.invalidate()
+            }, replayToken, t0 + f.tMs)
+        }
+        for (o in onsets) {
+            main.postAtTime({
+                web.evaluateJavascript(String.format(Locale.US, "window.diceHit&&diceHit(%.3f)", o.second), null)
+            }, replayToken, t0 + o.first)
+        }
+        val end = frames.last().tMs
+        main.postAtTime({
+            if (lastPred != null) actual = videoTruth
+            refreshPanel()
+            if (videoTruth == null) {
+                actualView.text = "ผลจริง: อ่านจากท้ายคลิปไม่ได้ กด ใส่ผลจริงเอง"
+            } else {
+                actualView.text = "ผลจริง (อ่านจากท้ายคลิป): " + fmt(videoTruth) +
+                    if (lastPred == null) "  · รอผลคาดการณ์…" else ""
+            }
+        }, replayToken, t0 + end + 300)
+    }
+
+    /** ถอดเสียงจากคลิปเป็น PCM แล้วหาเสียงกระทบ: คืน (เวลา ms, ความแรง 0..1) */
+    private fun audioOnsets(uri: Uri): List<Pair<Long, Float>> {
+        val ex = MediaExtractor()
+        val out = ArrayList<Pair<Long, Float>>()
+        var codec: MediaCodec? = null
+        try {
+            ex.setDataSource(this, uri, null)
+            var fmt: MediaFormat? = null
+            for (i in 0 until ex.trackCount) {
+                val f = ex.getTrackFormat(i)
+                if ((f.getString(MediaFormat.KEY_MIME) ?: "").startsWith("audio/")) {
+                    ex.selectTrack(i)
+                    fmt = f
+                    break
+                }
+            }
+            if (fmt == null) return out
+            val mime = fmt.getString(MediaFormat.KEY_MIME) ?: return out
+            var rate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            var chs = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            val c = MediaCodec.createDecoderByType(mime)
+            codec = c
+            c.configure(fmt, null, null, 0)
+            c.start()
+            val info = MediaCodec.BufferInfo()
+            var inDone = false
+            var outDone = false
+            var acc = 0.0
+            var accN = 0
+            var win = 0L
+            var avg = 0.0
+            var lastOn = -1000L
+            var idle = 0
+            while (!outDone && idle < 500) {
+                if (!inDone) {
+                    val ii = c.dequeueInputBuffer(10000)
+                    if (ii >= 0) {
+                        val b = c.getInputBuffer(ii)
+                        val n = if (b != null) ex.readSampleData(b, 0) else -1
+                        if (n < 0) {
+                            c.queueInputBuffer(ii, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inDone = true
+                        } else {
+                            c.queueInputBuffer(ii, 0, n, ex.sampleTime, 0)
+                            ex.advance()
+                        }
+                    }
+                }
+                val oi = c.dequeueOutputBuffer(info, 10000)
+                if (oi == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val of = c.outputFormat
+                    rate = of.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    chs = of.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                } else if (oi >= 0) {
+                    idle = 0
+                    val ob = c.getOutputBuffer(oi)
+                    if (ob != null && info.size > 0) {
+                        ob.position(info.offset)
+                        ob.limit(info.offset + info.size)
+                        val sb = ob.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                        val ch = max(1, chs)
+                        val perWin = max(1, rate / 100)
+                        val nFrames = sb.remaining() / ch
+                        for (k in 0 until nFrames) {
+                            var sv = 0.0
+                            for (q in 0 until ch) sv += sb.get(k * ch + q)
+                            sv /= ch
+                            acc += sv * sv
+                            accN++
+                            if (accN >= perWin) {
+                                val e = acc / accN
+                                val rms = sqrt(e)
+                                val tMs = win * 10
+                                if (avg > 0 && e > avg * 5 && rms > 900 && tMs - lastOn > 45) {
+                                    lastOn = tMs
+                                    out.add(Pair(tMs, (rms / 8000.0).coerceIn(0.0, 1.0).toFloat()))
+                                }
+                                avg = if (avg == 0.0) e else avg * 0.97 + e * 0.03
+                                acc = 0.0
+                                accN = 0
+                                win++
+                            }
+                        }
+                    }
+                    c.releaseOutputBuffer(oi, false)
+                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outDone = true
+                } else {
+                    idle++
+                }
+            }
+        } finally {
+            try { codec?.stop() } catch (e: Exception) { }
+            try { codec?.release() } catch (e: Exception) { }
+            ex.release()
+        }
+        return out
+    }
+
     // ---------------- เซนเซอร์การขยับ (โหมดปกติ) ----------------
 
     override fun onSensorChanged(e: SensorEvent) {
@@ -730,7 +1092,7 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
                 try {
                     val a = JSONArray(json)
                     lastPred = List(a.length()) { a.getInt(it) }
-                    actual = null
+                    actual = videoTruth
                     refreshPanel()
                 } catch (e: Exception) {
                 }

@@ -2,6 +2,7 @@ package com.top3450.penreader
 
 import android.os.SystemClock
 import androidx.camera.core.ImageProxy
+import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -96,10 +97,22 @@ class ColorTracker(private val onResult: (TrackResult) -> Unit) {
     }
 
     fun process(image: ImageProxy) {
-        val now = SystemClock.uptimeMillis()
-        val w = image.width
-        val h = image.height
-        val rot = image.imageInfo.rotationDegrees
+        val planes = image.planes
+        processRaw(
+            image.width, image.height, image.imageInfo.rotationDegrees,
+            planes[0].buffer, planes[1].buffer, planes[2].buffer,
+            planes[0].rowStride, planes[0].pixelStride, planes[1].rowStride, planes[1].pixelStride,
+            SystemClock.uptimeMillis()
+        )
+    }
+
+    /** ใช้ได้ทั้งภาพจากกล้อง และเฟรมจากคลิปที่แปลงเป็น YUV แล้ว (now = เวลาของเฟรม ms) */
+    fun processRaw(
+        w: Int, h: Int, rot: Int,
+        yB: ByteBuffer, uB: ByteBuffer, vB: ByteBuffer,
+        yRow: Int, yPix: Int, uvRow: Int, uvPix: Int,
+        now: Long
+    ) {
         val aspect = if (rot % 180 != 0) h.toFloat() / w else w.toFloat() / h
 
         if (clearReq) {
@@ -125,14 +138,6 @@ class ColorTracker(private val onResult: (TrackResult) -> Unit) {
             forget()
         }
 
-        val planes = image.planes
-        val yB = planes[0].buffer
-        val uB = planes[1].buffer
-        val vB = planes[2].buffer
-        val yRow = planes[0].rowStride
-        val yPix = planes[0].pixelStride
-        val uvRow = planes[1].rowStride
-        val uvPix = planes[1].pixelStride
         val cw = w / 2
         val ch = h / 2
         val tol = tolerance
