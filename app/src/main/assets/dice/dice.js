@@ -1,0 +1,417 @@
+/* ถ้วยเต๋าเสมือน: ลูกเต๋า 3D กลิ้งในถ้วยด้วยฟิสิกส์จริง (three.js + cannon.js)
+ * ขับด้วยการขยับมือถือ (window.diceMotion จากแอพ) และเสียงดัง (window.diceSound)
+ * ผลมาจากการจำลองเอง ไม่ได้อ่านจากเต๋าจริง */
+(function () {
+  'use strict';
+
+  // ---------- ค่าคงที่ ----------
+  var R = 3.0;          // รัศมีถ้วย
+  var H = 3.4;          // ความสูงถ้วย
+  var HALF = 0.5;       // ครึ่งความยาวด้านเต๋า
+  var FACE_VALUES = [1, 6, 2, 5, 3, 4]; // +x,-x,+y,-y,+z,-z (ด้านตรงข้ามรวมได้ 7)
+  var AXES = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+  var PIPS = {
+    1: [[.5, .5]],
+    2: [[.27, .27], [.73, .73]],
+    3: [[.27, .27], [.5, .5], [.73, .73]],
+    4: [[.27, .27], [.73, .27], [.27, .73], [.73, .73]],
+    5: [[.27, .27], [.73, .27], [.5, .5], [.27, .73], [.73, .73]],
+    6: [[.28, .25], [.72, .25], [.28, .5], [.72, .5], [.28, .75], [.72, .75]]
+  };
+
+  var $ = function (id) { return document.getElementById(id); };
+  var store = {
+    get: function (k, d) { try { var v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set: function (k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { } }
+  };
+
+  // ---------- หน้าเต๋า ----------
+  function roundRect(g, x, y, w, h, r) {
+    g.beginPath();
+    g.moveTo(x + r, y);
+    g.arcTo(x + w, y, x + w, y + h, r);
+    g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r);
+    g.arcTo(x, y, x + w, y, r);
+    g.closePath();
+  }
+  function faceCanvas(v, size) {
+    var c = document.createElement('canvas');
+    c.width = c.height = size;
+    var g = c.getContext('2d');
+    g.fillStyle = '#cfc8ba';
+    g.fillRect(0, 0, size, size);
+    var pad = size * 0.03;
+    g.fillStyle = '#f6f3ec';
+    roundRect(g, pad, pad, size - 2 * pad, size - 2 * pad, size * 0.17);
+    g.fill();
+    var grd = g.createRadialGradient(size * .38, size * .32, size * .08, size * .5, size * .5, size * .78);
+    grd.addColorStop(0, 'rgba(255,255,255,0)');
+    grd.addColorStop(1, 'rgba(110,98,80,.30)');
+    g.fillStyle = grd;
+    roundRect(g, pad, pad, size - 2 * pad, size - 2 * pad, size * 0.17);
+    g.fill();
+    PIPS[v].forEach(function (p) {
+      g.beginPath();
+      g.arc(p[0] * size, p[1] * size, size * (v === 1 ? 0.13 : 0.085), 0, Math.PI * 2);
+      g.fillStyle = v === 1 ? '#d62839' : '#1a1f2b';
+      g.fill();
+    });
+    return c;
+  }
+
+  // ---------- ภาพ 3D ----------
+  var canvas = $('c');
+  var renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true });
+  renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  var scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0b1224);
+  var camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
+  var target = new THREE.Vector3(0, 1.1, 0);
+
+  scene.add(new THREE.HemisphereLight(0xcfe3ff, 0x0b1224, 0.75));
+  var sun = new THREE.DirectionalLight(0xffffff, 0.85);
+  sun.position.set(4, 11, 6);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(1024, 1024);
+  sun.shadow.camera.left = -5; sun.shadow.camera.right = 5;
+  sun.shadow.camera.top = 5; sun.shadow.camera.bottom = -5;
+  scene.add(sun);
+
+  var cup = new THREE.Group();
+  scene.add(cup);
+  var base = new THREE.Mesh(
+    new THREE.CylinderGeometry(R + 0.3, R + 0.45, 0.35, 64),
+    new THREE.MeshPhongMaterial({ color: 0x1d3f8f, shininess: 40 }));
+  base.position.y = -0.18;
+  base.receiveShadow = true;
+  cup.add(base);
+  var floorMesh = new THREE.Mesh(new THREE.CircleGeometry(R, 64), new THREE.MeshPhongMaterial({ color: 0x163579 }));
+  floorMesh.rotation.x = -Math.PI / 2;
+  floorMesh.position.y = 0.005;
+  floorMesh.receiveShadow = true;
+  cup.add(floorMesh);
+  var wallMat = new THREE.MeshPhongMaterial({
+    color: 0x3a74ff, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false, shininess: 90
+  });
+  var wall = new THREE.Mesh(new THREE.CylinderGeometry(R, R, H, 64, 1, true), wallMat);
+  wall.position.y = H / 2;
+  cup.add(wall);
+  var rimMat = new THREE.MeshBasicMaterial({ color: 0x4de3ff });
+  [0.03, H].forEach(function (y) {
+    var rim = new THREE.Mesh(new THREE.TorusGeometry(R, 0.05, 8, 128), rimMat);
+    rim.rotation.x = Math.PI / 2;
+    rim.position.y = y;
+    cup.add(rim);
+  });
+  var lid = new THREE.Group();
+  var lidTop = new THREE.Mesh(new THREE.CircleGeometry(R, 64), new THREE.MeshPhongMaterial({ color: 0x2a5bd6, shininess: 80 }));
+  lidTop.rotation.x = -Math.PI / 2;
+  lidTop.position.y = H;
+  lid.add(lidTop);
+  var knob = new THREE.Mesh(new THREE.SphereGeometry(0.45, 24, 16), new THREE.MeshPhongMaterial({ color: 0x4de3ff, shininess: 90 }));
+  knob.position.y = H + 0.3;
+  lid.add(knob);
+  lid.visible = false;
+  cup.add(lid);
+
+  var faceMats = FACE_VALUES.map(function (v) {
+    var tex = new THREE.CanvasTexture(faceCanvas(v, 128));
+    tex.anisotropy = 4;
+    return new THREE.MeshPhongMaterial({ map: tex, shininess: 60 });
+  });
+  var dieGeo = new THREE.BoxGeometry(HALF * 2, HALF * 2, HALF * 2);
+
+  // ---------- ฟิสิกส์ ----------
+  var world = new CANNON.World();
+  world.gravity.set(0, -40, 0);
+  world.broadphase = new CANNON.NaiveBroadphase();
+  world.solver.iterations = 14;
+  var matCup = new CANNON.Material('cup');
+  var matDie = new CANNON.Material('die');
+  world.addContactMaterial(new CANNON.ContactMaterial(matCup, matDie, { friction: 0.28, restitution: 0.35 }));
+  world.addContactMaterial(new CANNON.ContactMaterial(matDie, matDie, { friction: 0.2, restitution: 0.3 }));
+
+  function staticPlane(axisX, angle, y) {
+    var b = new CANNON.Body({ mass: 0, material: matCup });
+    b.addShape(new CANNON.Plane());
+    b.quaternion.setFromAxisAngle(new CANNON.Vec3(1, 0, 0), angle);
+    b.position.set(0, y, 0);
+    world.add(b);
+    return b;
+  }
+  staticPlane(true, -Math.PI / 2, 0);   // พื้น (หันขึ้น)
+  staticPlane(true, Math.PI / 2, H);    // ฝา (หันลง) กันเต๋ากระเด็นออก
+  var SEG = 28;
+  for (var i = 0; i < SEG; i++) {
+    var ang = i / SEG * Math.PI * 2;
+    var wb = new CANNON.Body({ mass: 0, material: matCup });
+    wb.addShape(new CANNON.Box(new CANNON.Vec3(R * Math.tan(Math.PI / SEG) + 0.15, H, 0.5)));
+    wb.position.set(Math.cos(ang) * (R + 0.5), H / 2, Math.sin(ang) * (R + 0.5));
+    wb.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), Math.PI / 2 - ang);
+    world.add(wb);
+  }
+
+  // ---------- เสียงกระทบ + สั่น ----------
+  var soundOn = store.get('dice.sound', true);
+  var actx = null, noiseBuf = null, lastClick = 0, lastBuzz = 0;
+  function audio() {
+    if (actx) return actx;
+    try {
+      actx = new (window.AudioContext || window.webkitAudioContext)();
+      noiseBuf = actx.createBuffer(1, Math.floor(actx.sampleRate * 0.04), actx.sampleRate);
+      var d = noiseBuf.getChannelData(0);
+      for (var k = 0; k < d.length; k++) d[k] = (Math.random() * 2 - 1) * Math.pow(1 - k / d.length, 3);
+    } catch (e) { actx = null; }
+    return actx;
+  }
+  function click(v) {
+    var now = performance.now();
+    if (window.Android && v > 7 && now - lastBuzz > 70) {
+      lastBuzz = now;
+      try { window.Android.vibrate(Math.min(25, Math.round(v))); } catch (e) { }
+    }
+    if (!soundOn || now - lastClick < 22) return;
+    var a = audio();
+    if (!a) return;
+    lastClick = now;
+    try {
+      if (a.state === 'suspended') a.resume();
+      var src = a.createBufferSource();
+      src.buffer = noiseBuf;
+      var f = a.createBiquadFilter();
+      f.type = 'bandpass';
+      f.frequency.value = 1800 + Math.random() * 2200;
+      f.Q.value = 3;
+      var g = a.createGain();
+      g.gain.value = Math.min(0.9, v / 18);
+      src.connect(f); f.connect(g); g.connect(a.destination);
+      src.start();
+    } catch (e) { }
+  }
+
+  // ---------- ลูกเต๋า ----------
+  var dice = [];
+  var count = Math.max(1, Math.min(6, store.get('dice.count', 2)));
+  function spawn() {
+    dice.forEach(function (d) { world.remove(d.body); scene.remove(d.mesh); });
+    dice = [];
+    for (var k = 0; k < count; k++) {
+      var body = new CANNON.Body({ mass: 1, material: matDie, linearDamping: 0.08, angularDamping: 0.08 });
+      body.addShape(new CANNON.Box(new CANNON.Vec3(HALF, HALF, HALF)));
+      var a = k / count * Math.PI * 2 + Math.random();
+      var rr = count === 1 ? 0 : 1.3;
+      body.position.set(Math.cos(a) * rr, 0.6 + (k % 2) * 1.2, Math.sin(a) * rr);
+      body.quaternion.setFromEuler(Math.random() * 6.28, Math.random() * 6.28, Math.random() * 6.28);
+      body.addEventListener('collide', function (e) {
+        var v = 0;
+        try { v = Math.abs(e.contact.getImpactVelocityAlongNormal()); } catch (err) { }
+        if (v > 2.5) click(v);
+      });
+      world.add(body);
+      var mesh = new THREE.Mesh(dieGeo, faceMats);
+      mesh.castShadow = true;
+      mesh.visible = !covered;
+      scene.add(mesh);
+      dice.push({ body: body, mesh: mesh });
+    }
+    $('cnt').textContent = count + ' ลูก';
+    clearResult('เขย่ามือถือ หรือกดปุ่ม เขย่า');
+  }
+
+  function topInfo(body) {
+    var best = -2, idx = 0;
+    for (var k = 0; k < 6; k++) {
+      var v = body.quaternion.vmult(new CANNON.Vec3(AXES[k][0], AXES[k][1], AXES[k][2]));
+      if (v.y > best) { best = v.y; idx = k; }
+    }
+    return { value: FACE_VALUES[idx], up: best };
+  }
+
+  // ---------- ผล ----------
+  var covered = false;
+  var lastValues = null;
+  function setState(t) { $('state').textContent = t; }
+  function clearResult(hint) {
+    lastValues = null;
+    $('faces').innerHTML = '';
+    $('sum').textContent = '–';
+    $('hint').textContent = hint || '';
+  }
+  function showResult() {
+    if (!lastValues) return;
+    $('faces').innerHTML = '';
+    lastValues.forEach(function (v) { $('faces').appendChild(faceCanvas(v, 80)); });
+    var total = lastValues.reduce(function (s, v) { return s + v; }, 0);
+    $('sum').textContent = lastValues.length > 1 ? lastValues.join(' + ') + ' = ' + total : String(total);
+    $('hint').textContent = 'เขย่าใหม่ได้เลย';
+  }
+
+  // ---------- อินพุต: การขยับ + เสียง ----------
+  var motion = { x: 0, y: 0, z: 0, t: -1e9 };
+  var sound = 0, soundPrev = 0, lastBang = 0;
+  var autoUntil = 0;
+  window.diceMotion = function (ax, ay, az) {
+    motion.x = ax; motion.y = ay; motion.z = az; motion.t = performance.now();
+  };
+  window.diceSound = function (level) { sound = Math.max(0, Math.min(1, level)); };
+  window.addEventListener('devicemotion', function (e) {
+    if (window.Android || !e.acceleration) return;
+    window.diceMotion(e.acceleration.x || 0, e.acceleration.y || 0, e.acceleration.z || 0);
+  });
+
+  var shakeOffset = new THREE.Vector3();
+  var lastShake = -1e9, still = 0, reported = true;
+
+  function applyShake(ax, ay, az, dt) {
+    // ถ้วยขยับตามมือถือ เต๋าข้างในโดนแรงเฉื่อยทิศตรงข้าม
+    var mag = Math.sqrt(ax * ax + ay * ay + az * az);
+    var gain = 9;
+    dice.forEach(function (d) {
+      var b = d.body;
+      b.velocity.x += -ax * gain * dt;
+      b.velocity.y += Math.max(-ay * gain * dt, -ay * gain * dt * 0.4) + mag * 0.9 * dt;
+      b.velocity.z += -az * gain * dt;
+      b.angularVelocity.x += (Math.random() - 0.5) * mag * 1.6 * dt * 10;
+      b.angularVelocity.y += (Math.random() - 0.5) * mag * 1.6 * dt * 10;
+      b.angularVelocity.z += (Math.random() - 0.5) * mag * 1.6 * dt * 10;
+    });
+    shakeOffset.x += ax * 0.004;
+    shakeOffset.y += ay * 0.003;
+    shakeOffset.z += az * 0.004;
+  }
+
+  function step(dt, now) {
+    var ax = 0, ay = 0, az = 0, active = false;
+    if (now < autoUntil) {
+      var t = now / 1000;
+      ax = Math.sin(t * 23) * 22; ay = Math.cos(t * 31) * 16; az = Math.sin(t * 17 + 1) * 14;
+      active = true;
+    } else if (now - motion.t < 250) {
+      var m = Math.sqrt(motion.x * motion.x + motion.y * motion.y + motion.z * motion.z);
+      if (m > 1.6) { ax = motion.x; ay = motion.y; az = motion.z; active = true; }
+    }
+    if (active) {
+      applyShake(ax, ay, az, dt);
+      lastShake = now;
+      if (reported) {
+        reported = false;
+        clearResult(covered ? 'ปิดถ้วยอยู่ เขย่าได้เต็มที่' : '');
+      }
+      setState('กำลังเขย่า…');
+    }
+    // เสียงดังเป็นจังหวะ (เช่นเคาะโต๊ะ) = เต๋าเด้ง
+    if (sound > 0.3 && soundPrev <= 0.3 && now - lastBang > 150) {
+      lastBang = now;
+      dice.forEach(function (d) {
+        d.body.velocity.y += 6 + sound * 10;
+        d.body.velocity.x += (Math.random() - 0.5) * sound * 8;
+        d.body.velocity.z += (Math.random() - 0.5) * sound * 8;
+        d.body.angularVelocity.x += (Math.random() - 0.5) * 20 * sound;
+        d.body.angularVelocity.z += (Math.random() - 0.5) * 20 * sound;
+      });
+      lastShake = now;
+      if (reported) { reported = false; clearResult(''); }
+      setState('ได้ยินเสียง: เต๋าเด้ง');
+    }
+    soundPrev = sound;
+
+    world.step(1 / 120, dt, 4);
+
+    // รอจนเต๋านิ่ง แล้วอ่านหน้าบน
+    if (!reported && now - lastShake > 350) {
+      var calm = dice.every(function (d) {
+        return d.body.velocity.norm() < 0.15 && d.body.angularVelocity.norm() < 0.3;
+      });
+      still = calm ? still + dt : 0;
+      if (still > 0.45) {
+        var infos = dice.map(function (d) { return topInfo(d.body); });
+        var cocked = -1;
+        infos.forEach(function (inf, k) { if (inf.up < 0.93) cocked = k; });
+        if (cocked >= 0) {
+          var b = dice[cocked].body;   // เต๋าเอียงพิงกัน: เขี่ยเบา ๆ
+          b.velocity.y += 4;
+          b.angularVelocity.x += (Math.random() - 0.5) * 8;
+          still = 0;
+        } else {
+          reported = true;
+          lastValues = infos.map(function (inf) { return inf.value; });
+          if (covered) {
+            $('faces').innerHTML = '';
+            $('sum').textContent = '?';
+            $('hint').textContent = 'กด เปิดถ้วย เพื่อดูผล';
+            setState('เต๋านิ่งแล้ว');
+          } else {
+            showResult();
+            setState('ผลออกแล้ว');
+          }
+        }
+      }
+    }
+  }
+
+  // ---------- จัดกล้องให้พอดีจอ ----------
+  function resize() {
+    var w = window.innerWidth, h = window.innerHeight;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    var vf = camera.fov * Math.PI / 180;
+    var hf = 2 * Math.atan(Math.tan(vf / 2) * camera.aspect);
+    var need = R + 1.3;
+    var dist = Math.max(need / Math.tan(hf / 2), (H + 2.6) / Math.tan(vf / 2));
+    var dir = new THREE.Vector3(0, 0.78, 0.63).normalize();
+    camera.position.copy(target).addScaledVector(dir, dist);
+    camera.position.y -= 0.2;
+    camera.lookAt(target);
+    camera.updateProjectionMatrix();
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // ---------- ปุ่ม ----------
+  function setCovered(c) {
+    covered = c;
+    $('cover').textContent = c ? 'เปิดถ้วย' : 'ปิดถ้วย';
+    $('cover').classList.toggle('on', c);
+    lid.visible = c;
+    wallMat.opacity = c ? 0.97 : 0.16;
+    wallMat.depthWrite = c;
+    wallMat.needsUpdate = true;
+    dice.forEach(function (d) { d.mesh.visible = !c; });
+    if (!c && reported && lastValues) { showResult(); setState('ผลออกแล้ว'); }
+  }
+  $('minus').onclick = function () { if (count > 1) { count--; store.set('dice.count', count); spawn(); reported = true; } };
+  $('plus').onclick = function () { if (count < 6) { count++; store.set('dice.count', count); spawn(); reported = true; } };
+  $('shake').onclick = function () { audio(); autoUntil = performance.now() + 900; };
+  $('cover').onclick = function () { setCovered(!covered); };
+  $('snd').onclick = function () {
+    soundOn = !soundOn;
+    store.set('dice.sound', soundOn);
+    $('snd').classList.toggle('on', soundOn);
+    if (soundOn) audio();
+  };
+  $('snd').classList.toggle('on', soundOn);
+  window.diceShakeNow = function () { autoUntil = performance.now() + 900; };
+
+  // ---------- วนลูป ----------
+  spawn();
+  setState(window.Android ? 'พร้อม: เขย่ามือถือได้เลย' : 'พร้อม');
+  var prev = performance.now();
+  function frame(now) {
+    var dt = Math.min(0.05, Math.max(0.001, (now - prev) / 1000));
+    prev = now;
+    step(dt, now);
+    shakeOffset.multiplyScalar(Math.pow(0.02, dt));
+    shakeOffset.clampLength(0, 0.35);
+    cup.position.copy(shakeOffset);
+    dice.forEach(function (d) {
+      d.mesh.position.set(d.body.position.x + shakeOffset.x, d.body.position.y + shakeOffset.y, d.body.position.z + shakeOffset.z);
+      d.mesh.quaternion.set(d.body.quaternion.x, d.body.quaternion.y, d.body.quaternion.z, d.body.quaternion.w);
+    });
+    renderer.render(scene, camera);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();

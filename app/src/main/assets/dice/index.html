@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>ถ้วยเต๋าเสมือน</title>
+<style>
+:root{--bg:#0b1224;--panel:#161f33;--btn:#22304a;--on:#1f4fd8;--mint:#5fd4b0;--muted:#9fb0c8}
+html,body{margin:0;height:100%;background:var(--bg);color:#fff;font-family:system-ui,sans-serif;overflow:hidden;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+#c{position:fixed;inset:0;width:100%;height:100%;display:block}
+#top{position:fixed;left:0;right:0;top:0;padding:14px 16px 0;display:flex;justify-content:space-between;align-items:center;pointer-events:none}
+#title{font-size:18px;font-weight:700}
+#state{font-size:13px;color:var(--muted);background:#0d1320cc;padding:6px 10px;border-radius:10px}
+#result{position:fixed;left:0;right:0;top:54px;text-align:center;pointer-events:none}
+#faces{display:flex;gap:8px;justify-content:center;min-height:42px}
+#faces canvas{width:40px;height:40px;border-radius:8px;box-shadow:0 2px 8px #0008}
+#sum{font-size:40px;font-weight:800;margin-top:4px;color:var(--mint);line-height:1.1}
+#hint{font-size:14px;color:var(--muted);margin-top:2px}
+#bar{position:fixed;left:0;right:0;bottom:0;padding:14px 12px calc(14px + env(safe-area-inset-bottom));display:flex;flex-wrap:wrap;gap:8px;justify-content:center;background:linear-gradient(transparent,#0b1224f0 30%)}
+button{font:600 15px system-ui,sans-serif;color:#fff;background:var(--btn);border:0;border-radius:12px;min-height:46px;padding:0 16px}
+button.on{background:var(--on)}
+button:active{filter:brightness(1.25)}
+#count{display:flex;align-items:center;gap:4px;background:var(--panel);border-radius:12px;padding:0 4px}
+#count span{min-width:58px;text-align:center;font-weight:600}
+#count button{min-width:44px;padding:0;background:transparent;font-size:22px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="top"><div id="title">ถ้วยเต๋าเสมือน</div><div id="state">พร้อม</div></div>
+<div id="result"><div id="faces"></div><div id="sum">–</div><div id="hint">เขย่ามือถือ หรือกดปุ่ม เขย่า</div></div>
+<div id="bar">
+  <div id="count"><button id="minus" aria-label="ลดจำนวนเต๋า">−</button><span id="cnt">2 ลูก</span><button id="plus" aria-label="เพิ่มจำนวนเต๋า">+</button></div>
+  <button id="shake">เขย่า</button>
+  <button id="cover">ปิดถ้วย</button>
+  <button id="snd" class="on">เสียง</button>
+</div>
+<script src="three.min.js"></script>
+<script src="cannon.min.js"></script>
+<script src="dice.js"></script>
+</body>
+</html>
