@@ -139,6 +139,13 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
     private var simStats: JSONObject? = null
     private var videoReal: DoubleArray? = null
     private var trialFeatures: JSONObject? = null
+
+    // ---- หน้าเริ่ม + ไมค์ ----
+    private var micEnabled = true
+    @Volatile private var readStartFrames = 0
+    private val startVotes = ArrayList<List<Int>>()
+    private var startFaces: List<Int>? = null
+    private lateinit var startView: TextView
     private val replayToken = Any()
     private val videoPicker =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -167,6 +174,7 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
         window.statusBarColor = 0xFF0B1224.toInt()
         window.navigationBarColor = 0xFF0B1224.toInt()
         prefs = getSharedPreferences("dicecup", Context.MODE_PRIVATE)
+        micEnabled = prefs.getBoolean("mic", true)
         tracker = ColorTracker { r -> main.post { onTrack(r) } }
 
         web = WebView(this)
@@ -179,6 +187,7 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
             override fun onPageFinished(view: WebView?, url: String?) {
                 val pj = prefs.getString("params", null)
                 if (pj != null) web.evaluateJavascript("window.diceSetParams&&diceSetParams($pj)", null)
+                web.evaluateJavascript("window.diceMicState&&diceMicState($micEnabled)", null)
             }
         }
         web.loadUrl("file:///android_asset/dice/index.html")
@@ -197,9 +206,11 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
         super.onResume()
         web.onResume()
         if (!research) linear?.let { sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
-            PackageManager.PERMISSION_GRANTED
-        ) startMic() else micPerm.launch(Manifest.permission.RECORD_AUDIO)
+        if (micEnabled) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            ) startMic() else micPerm.launch(Manifest.permission.RECORD_AUDIO)
+        }
     }
 
     override fun onPause() {
@@ -253,6 +264,10 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
         root.addView(camFrame, LinearLayout.LayoutParams(match, 0, 0.85f))
         root.addView(web, LinearLayout.LayoutParams(match, 0, 1.6f))
 
+        startView = TextView(this).apply {
+            textSize = 14f
+            setTextColor(MainActivity.C_MUTED)
+        }
         predView = TextView(this).apply {
             textSize = 15f
             setTextColor(Color.WHITE)
@@ -267,6 +282,7 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
         }
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            addView(btn("อ่านหน้าเริ่มจากกล้อง") { startStartRead() })
             addView(btn("อัปโหลดคลิป") { if (!analyzing) videoPicker.launch(arrayOf("video/*")) })
             addView(btn("กล้องสด") { goLiveCam() })
             addView(btn("อ่านผลจริงจากกล้อง") { startTruthRead() })
@@ -287,6 +303,7 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
             visibility = View.GONE
             setPadding(dpi(10), dpi(6), dpi(10), dpi(8))
             setBackgroundColor(MainActivity.C_PANEL)
+            addView(startView)
             addView(predView)
             addView(actualView)
             addView(HorizontalScrollView(this@DiceCupActivity).apply {
@@ -328,6 +345,7 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
     }
 
     private fun refreshPanel() {
+        startView.text = "หน้าเริ่ม: " + (startFaces?.joinToString(" ") ?: "–") + "  (แตะเต๋าในตัวจำลองเพื่อเปลี่ยน)"
         predView.text = "คาดการณ์ (ภาพ + เสียง): " + fmt(lastPred)
         actualView.text = if (entering) {
             "ใส่ผลจริง ${entry.size}/$diceCount ลูก: " + (if (entry.isEmpty()) "แตะเลข 1–6" else entry.joinToString(" "))
@@ -397,6 +415,11 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
             try {
                 if (research) {
                     tracker.process(img)
+                    if (readStartFrames > 0) {
+                        readStartFrames--
+                        val v = readDice(img)
+                        main.post { onStartFrame(v) }
+                    }
                     if (readTruthFrames > 0) {
                         readTruthFrames--
                         val v = readDice(img)
@@ -494,6 +517,32 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
         if (d.isEmpty()) d = DiceDetector.detect(lum, w, h, false, 18)
         return d.map { it.value }.sorted()
     }
+
+    private fun startStartRead() {
+        if (frameView.visibility == View.VISIBLE) {
+            Toast.makeText(this, "กด กล้องสด ก่อน แล้วส่องเต๋าก่อนปิดฝา", Toast.LENGTH_SHORT).show()
+            return
+        }
+        startVotes.clear()
+        readStartFrames = 10
+        startView.text = "หน้าเริ่ม: กำลังอ่านจากกล้อง… (ส่องเต๋าก่อนปิดฝา)"
+    }
+
+    private fun onStartFrame(v: List<Int>) {
+        startVotes.add(v)
+        if (startVotes.size < 10) return
+        val best = majority(startVotes)
+        if (best == null) {
+            startView.text = "หน้าเริ่ม: อ่านไม่ได้ ลองใหม่ หรือแตะเต๋าในตัวจำลองเพื่อตั้งเอง"
+            return
+        }
+        web.evaluateJavascript("window.diceSetStart&&diceSetStart(${JSONArray(best)})", null)
+        Toast.makeText(this, "ตั้งหน้าเริ่มตามกล้อง: ${best.joinToString(" ")}", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun majority(votes: List<List<Int>>): List<Int>? = votes.filter { it.isNotEmpty() }
+        .groupingBy { it.joinToString(",") }.eachCount()
+        .maxByOrNull { it.value }?.key?.split(",")?.map { it.toInt() }
 
     private fun startTruthRead() {
         if (frameView.visibility == View.VISIBLE) {
@@ -688,6 +737,7 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
             put("time", System.currentTimeMillis())
             put("pred", p.sorted().joinToString(" "))
             put("actual", a.sorted().joinToString(" "))
+            startFaces?.let { put("start", it.joinToString(" ")) }
             val f = trialFeatures
             if (f != null) {
                 put("realHits", f.getDouble("realHits"))
@@ -717,13 +767,14 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
             return
         }
         val df = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-        val sb = StringBuilder("time,dice,predicted,actual,matched,sum_pred,sum_actual\n")
+        val sb = StringBuilder("time,dice,start,predicted,actual,matched,sum_pred,sum_actual\n")
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
             val p = o.getString("pred").split(" ").map { it.toInt() }
             val a = o.getString("actual").split(" ").map { it.toInt() }
             sb.append(df.format(Date(o.getLong("time")))).append(',')
                 .append(p.size).append(',')
+                .append(o.optString("start", "")).append(',')
                 .append(p.joinToString(" ")).append(',')
                 .append(a.joinToString(" ")).append(',')
                 .append(matches(p, a)).append(',')
@@ -828,6 +879,7 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
             val vt = ColorTracker { results.add(it) }
             val frames = ArrayList<VFrame>()
             val votes = ArrayList<List<Int>>()
+            val sVotes = ArrayList<List<Int>>()
             var onsets: List<Pair<Long, Float>> = emptyList()
             val mmr = MediaMetadataRetriever()
             try {
@@ -883,6 +935,11 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
                         sAx = 0f
                         sAy = 0f
                     }
+                    if (i < 15) {
+                        var d0 = DiceDetector.detect(yuv.lum, yuv.w, yuv.h, true, 18)
+                        if (d0.isEmpty()) d0 = DiceDetector.detect(yuv.lum, yuv.w, yuv.h, false, 18)
+                        sVotes.add(d0.map { it.value }.sorted())
+                    }
                     if (i >= count - 30) {
                         var d = DiceDetector.detect(yuv.lum, yuv.w, yuv.h, true, 18)
                         if (d.isEmpty()) d = DiceDetector.detect(yuv.lum, yuv.w, yuv.h, false, 18)
@@ -915,6 +972,8 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
                 analyzing = false
                 if (frames.isEmpty()) return@post
                 videoReal = vReal
+                val sf = majority(sVotes)
+                if (sf != null) web.evaluateJavascript("window.diceSetStart&&diceSetStart(${JSONArray(sf)})", null)
                 startReplay(frames, onsets, truth, tracked)
             }
         }.start()
@@ -1190,6 +1249,35 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
         fun onCount(n: Int) {
             runOnUiThread {
                 diceCount = n
+                if (research) refreshPanel()
+            }
+        }
+
+        @JavascriptInterface
+        fun toggleMic() {
+            runOnUiThread {
+                micEnabled = !micEnabled
+                prefs.edit().putBoolean("mic", micEnabled).apply()
+                if (micEnabled) {
+                    if (ContextCompat.checkSelfPermission(this@DiceCupActivity, Manifest.permission.RECORD_AUDIO) ==
+                        PackageManager.PERMISSION_GRANTED
+                    ) startMic() else micPerm.launch(Manifest.permission.RECORD_AUDIO)
+                } else {
+                    stopMic()
+                }
+                web.evaluateJavascript("window.diceMicState&&diceMicState($micEnabled)", null)
+            }
+        }
+
+        @JavascriptInterface
+        fun onStart(json: String) {
+            runOnUiThread {
+                startFaces = try {
+                    val a = JSONArray(json)
+                    List(a.length()) { a.getInt(it) }
+                } catch (e: Exception) {
+                    null
+                }
                 if (research) refreshPanel()
             }
         }

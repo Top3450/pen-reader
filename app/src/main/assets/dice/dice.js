@@ -225,7 +225,46 @@
   var dice = [];
   var MAX_DICE = 12;
   var count = Math.max(1, Math.min(MAX_DICE, store.get('dice.count', 2)));
-  function spawn() {
+  // ---------- หน้าเริ่ม: วางเต๋านิ่งบนพื้นถ้วย ให้หน้าที่กำหนดอยู่ด้านบน ----------
+  var QDEF = [[0, 0, 1, Math.PI / 2], [0, 0, 1, -Math.PI / 2], [0, 1, 0, 0], [1, 0, 0, Math.PI], [1, 0, 0, -Math.PI / 2], [1, 0, 0, Math.PI / 2]];
+  function faceUpQuat(v, yaw) {
+    var d = QDEF[FACE_VALUES.indexOf(v)];
+    var q1 = new CANNON.Quaternion();
+    q1.setFromAxisAngle(new CANNON.Vec3(d[0], d[1], d[2]), d[3]);
+    var qy = new CANNON.Quaternion();
+    qy.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), yaw);
+    return qy.mult(q1);
+  }
+  function currentFaces() { return dice.map(function (d) { return topInfo(d.body).value; }); }
+  function notifyStart() {
+    if (window.Android && window.Android.onStart) {
+      try { window.Android.onStart(JSON.stringify(currentFaces())); } catch (e) { }
+    }
+  }
+  function placeResting(faces) {
+    var n = dice.length, sc = n > 6 ? 0.72 : 1;
+    dice.forEach(function (d, k) {
+      var ring = n > 6 && k >= 6 ? 1 : 0;
+      var inRing = n > 6 ? (ring ? n - 6 : 6) : n;
+      var a = (ring ? k - 6 : k) / inRing * Math.PI * 2 + ring * 0.5;
+      var rr = n === 1 ? 0 : (n > 6 ? (ring ? 2.2 : 1.0) : 1.4);
+      d.body.position.set(cupBody.position.x + Math.cos(a) * rr, cupBody.position.y + HALF * sc + 0.005, Math.sin(a) * rr);
+      var q = faceUpQuat(faces[k], Math.random() * Math.PI * 2);
+      d.body.quaternion.set(q.x, q.y, q.z, q.w);
+      d.body.velocity.set(0, 0, 0);
+      d.body.angularVelocity.set(0, 0, 0);
+    });
+  }
+  window.diceSetStart = function (faces) {
+    if (!faces || !faces.length) return;
+    var f = faces.slice(0, MAX_DICE).map(function (v) { return Math.max(1, Math.min(6, v | 0)); });
+    count = f.length;
+    store.set('dice.count', count);
+    spawn(f);
+    clearResult('หน้าเริ่ม: ' + f.join(' ') + ' · เขย่าได้เลย');
+  };
+
+  function spawn(faces) {
     dice.forEach(function (d) { world.remove(d.body); scene.remove(d.mesh); });
     dice = [];
     var sc = count > 6 ? 0.72 : 1;   // เต๋าเยอะ: ย่อลูกลงให้กลิ้งได้ไม่ซ้อนกัน
@@ -259,7 +298,12 @@
     $('cnt').textContent = count + ' ลูก';
     if (window.Android && window.Android.onCount) { try { window.Android.onCount(count); } catch (e) { } }
     if (typeof updateCountButtons === 'function') updateCountButtons();
-    clearResult('เขย่ามือถือ หรือกดปุ่ม เขย่า');
+    var f = faces || dice.map(function () { return 1 + Math.floor(Math.random() * 6); });
+    placeResting(f);
+    reported = true;
+    lastValues = null;
+    clearResult('แตะเต๋าเพื่อเปลี่ยนหน้าเริ่ม แล้วเขย่า');
+    notifyStart();
   }
 
   function topInfo(body) {
@@ -426,6 +470,7 @@
         } else {
           reported = true;
           lastValues = infos.map(function (inf) { return inf.value; });
+          setTimeout(notifyStart, 0);
           if (window.Android && window.Android.onRollStats) {
             try {
               window.Android.onRollStats(JSON.stringify({
@@ -449,6 +494,38 @@
       }
     }
   }
+
+  // ---------- แตะเต๋า = เปลี่ยนหน้าบน (ตอนเต๋านิ่ง) ----------
+  var ray = new THREE.Raycaster(), tapStart = null;
+  canvas.addEventListener('pointerdown', function (e) { tapStart = { x: e.clientX, y: e.clientY, t: performance.now() }; });
+  canvas.addEventListener('pointerup', function (e) {
+    if (!tapStart || covered || !reported) return;
+    if (Math.abs(e.clientX - tapStart.x) > 12 || Math.abs(e.clientY - tapStart.y) > 12 || performance.now() - tapStart.t > 500) return;
+    var rect = canvas.getBoundingClientRect();
+    ray.setFromCamera(new THREE.Vector2((e.clientX - rect.left) / rect.width * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1), camera);
+    var hit = ray.intersectObjects(dice.map(function (d) { return d.mesh; }))[0];
+    if (!hit) return;
+    var d = dice.filter(function (x) { return x.mesh === hit.object; })[0];
+    if (!d) return;
+    var next = topInfo(d.body).value % 6 + 1;
+    var sc = dice.length > 6 ? 0.72 : 1;
+    var q = faceUpQuat(next, Math.random() * Math.PI * 2);
+    d.body.quaternion.set(q.x, q.y, q.z, q.w);
+    d.body.position.y = cupBody.position.y + HALF * sc + 0.005;
+    d.body.velocity.set(0, 0, 0);
+    d.body.angularVelocity.set(0, 0, 0);
+    lastValues = null;
+    clearResult('หน้าเริ่ม: ' + currentFaces().join(' ') + ' · เขย่าได้เลย');
+    setState('ตั้งหน้าเริ่มแล้ว');
+    notifyStart();
+  });
+
+  // ---------- ไมค์รับเสียงภายนอก ----------
+  window.diceMicState = function (on) {
+    $('mic').textContent = on ? 'ไมค์: เปิด' : 'ไมค์: ปิด';
+    $('mic').classList.toggle('on', !!on);
+    if (!on) sound = 0;
+  };
 
   // ---------- จัดกล้องให้พอดีจอ ----------
   function resize() {
@@ -495,6 +572,10 @@
     if (soundOn) audio();
   };
   $('snd').classList.toggle('on', soundOn);
+  if (window.Android && window.Android.toggleMic) {
+    $('mic').style.display = '';
+    $('mic').onclick = function () { window.Android.toggleMic(); };
+  }
   if (window.Android && window.Android.toggleResearch) {
     $('res').style.display = '';
     $('res').onclick = function () { window.Android.toggleResearch(); };
