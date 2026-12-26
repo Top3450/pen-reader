@@ -919,12 +919,9 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
                 var mtp = 0L
                 var sAx = 0f
                 var sAy = 0f
-                var prevLum: IntArray? = null
-                var prevW = 0
-                var prevH = 0
-                var holdX = 0.5f
-                var holdY = 0.5f
-                var hasHold = false
+                // จับถ้วยด้วยการเคลื่อนไหวแบบเกาะตามถ้วย เริ่มจากจุดที่ผู้ใช้แตะ (อยู่บนถ้วย)
+                val cupT = CupTracker()
+                cupT.seed(dx, dy)
                 var motionFrames = 0
                 for (i in 0 until count) {
                     val t = i * stepMs
@@ -933,59 +930,13 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
                     b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
                     val yuv = YuvUtil.fromArgb(px, b.width, b.height)
                     val asp = b.width.toFloat() / b.height
-                    results.clear()
-                    vt.processRaw(
-                        yuv.w, yuv.h, 0,
-                        ByteBuffer.wrap(yuv.y), ByteBuffer.wrap(yuv.u), ByteBuffer.wrap(yuv.v),
-                        yuv.w, 1, yuv.w / 2, 1, t
-                    )
-                    val r = results.lastOrNull()
 
-                    // จับถ้วยจากการเคลื่อนไหว (เทียบกับเฟรมก่อน) ใช้เมื่อสี/รูปทรงจับไม่ได้
-                    // เหมาะกับถ้วยสีกลืนพื้นหรือภาพเบลอ ที่การจับด้วยสีไม่ติด
-                    var mFound = false
-                    var mux = 0f
-                    var muy = 0f
-                    val pl = prevLum
-                    if (pl != null && prevW == yuv.w && prevH == yuv.h) {
-                        var sx = 0.0
-                        var sy = 0.0
-                        var sw = 0.0
-                        var cnt = 0
-                        val lum = yuv.lum
-                        var idx = 0
-                        for (yy in 0 until yuv.h) {
-                            for (xx in 0 until yuv.w) {
-                                val d = kotlin.math.abs(lum[idx] - pl[idx])
-                                if (d > 16) { sx += xx * d; sy += yy * d; sw += d; cnt++ }
-                                idx++
-                            }
-                        }
-                        if (cnt > yuv.w * yuv.h / 500 && sw > 0) {
-                            mux = (sx / sw).toFloat() / yuv.w
-                            muy = (sy / sw).toFloat() / yuv.h
-                            if (hasHold) { mux = holdX + 0.6f * (mux - holdX); muy = holdY + 0.6f * (muy - holdY) }
-                            holdX = mux
-                            holdY = muy
-                            hasHold = true
-                            mFound = true
-                            motionFrames++
-                        }
-                    }
-                    prevLum = yuv.lum
-                    prevW = yuv.w
-                    prevH = yuv.h
-
-                    // เลือกแหล่งตำแหน่งถ้วย: ระหว่างเขย่าใช้การเคลื่อนไหวเป็นหลัก (เชื่อถือได้สุด)
-                    // ตัวจับสี/รูปทรงอาจล็อคลายพื้นผิดเป็นถ้วย เลยใช้เฉพาะตอนไม่มีการเคลื่อนไหว
-                    val posed: Boolean
-                    val pux: Float
-                    val puy: Float
-                    when {
-                        mFound -> { posed = true; pux = mux; puy = muy }
-                        r != null && r.found -> { posed = true; pux = r.ux; puy = r.uy }
-                        else -> { posed = false; pux = 0f; puy = 0f }
-                    }
+                    val moved = cupT.update(yuv.lum, yuv.w, yuv.h)
+                    if (moved) motionFrames++
+                    // เป้าเกาะอยู่กับถ้วยเสมอหลังแตะครั้งแรก (ตอนหยุดก็คงตำแหน่งเดิม)
+                    val posed = true
+                    val pux = cupT.x
+                    val puy = cupT.y
 
                     var ax = 0f
                     var ay = 0f
