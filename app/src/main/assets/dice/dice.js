@@ -194,16 +194,20 @@
 
   // ---------- ลูกเต๋า ----------
   var dice = [];
-  var count = Math.max(1, Math.min(6, store.get('dice.count', 2)));
+  var MAX_DICE = 12;
+  var count = Math.max(1, Math.min(MAX_DICE, store.get('dice.count', 2)));
   function spawn() {
     dice.forEach(function (d) { world.remove(d.body); scene.remove(d.mesh); });
     dice = [];
+    var sc = count > 6 ? 0.72 : 1;   // เต๋าเยอะ: ย่อลูกลงให้กลิ้งได้ไม่ซ้อนกัน
     for (var k = 0; k < count; k++) {
       var body = new CANNON.Body({ mass: 1, material: matDie, linearDamping: 0.08, angularDamping: 0.08 });
-      body.addShape(new CANNON.Box(new CANNON.Vec3(HALF, HALF, HALF)));
-      var a = k / count * Math.PI * 2 + Math.random();
-      var rr = count === 1 ? 0 : 1.3;
-      body.position.set(Math.cos(a) * rr, 0.6 + (k % 2) * 1.2, Math.sin(a) * rr);
+      body.addShape(new CANNON.Box(new CANNON.Vec3(HALF * sc, HALF * sc, HALF * sc)));
+      var ring = k < 6 ? 0 : 1;
+      var inRing = ring === 0 ? Math.min(count, 6) : count - 6;
+      var a = (k % 6) / inRing * Math.PI * 2 + ring * 0.5 + Math.random() * 0.3;
+      var rr = count === 1 ? 0 : (ring === 0 ? 1.2 : 2.1);
+      body.position.set(Math.cos(a) * rr, 0.6 + (k % 2) * 1.2 + ring * 0.4, Math.sin(a) * rr);
       body.quaternion.setFromEuler(Math.random() * 6.28, Math.random() * 6.28, Math.random() * 6.28);
       body.addEventListener('collide', function (e) {
         var v = 0;
@@ -212,12 +216,14 @@
       });
       world.add(body);
       var mesh = new THREE.Mesh(dieGeo, faceMats);
+      mesh.scale.setScalar(sc);
       mesh.castShadow = true;
       mesh.visible = !covered;
       scene.add(mesh);
       dice.push({ body: body, mesh: mesh });
     }
     $('cnt').textContent = count + ' ลูก';
+    if (typeof updateCountButtons === 'function') updateCountButtons();
     clearResult('เขย่ามือถือ หรือกดปุ่ม เขย่า');
   }
 
@@ -243,9 +249,12 @@
   function showResult() {
     if (!lastValues) return;
     $('faces').innerHTML = '';
+    $('faces').classList.toggle('many', lastValues.length > 6);
     lastValues.forEach(function (v) { $('faces').appendChild(faceCanvas(v, 80)); });
     var total = lastValues.reduce(function (s, v) { return s + v; }, 0);
-    $('sum').textContent = lastValues.length > 1 ? lastValues.join(' + ') + ' = ' + total : String(total);
+    if (lastValues.length === 1) $('sum').textContent = String(total);
+    else if (lastValues.length <= 5) $('sum').textContent = lastValues.join(' + ') + ' = ' + total;
+    else $('sum').textContent = 'รวม ' + total;
     $('hint').textContent = 'เขย่าใหม่ได้เลย';
   }
 
@@ -263,7 +272,7 @@
   });
 
   var shakeOffset = new THREE.Vector3();
-  var lastShake = -1e9, still = 0, reported = true;
+  var lastShake = -1e9, still = 0, reported = true, nudges = 0;
 
   function applyShake(ax, ay, az, dt) {
     // ถ้วยขยับตามมือถือ เต๋าข้างในโดนแรงเฉื่อยทิศตรงข้าม
@@ -296,6 +305,7 @@
     if (active) {
       applyShake(ax, ay, az, dt);
       lastShake = now;
+      nudges = 0;
       if (reported) {
         reported = false;
         clearResult(covered ? 'ปิดถ้วยอยู่ เขย่าได้เต็มที่' : '');
@@ -323,14 +333,16 @@
     // รอจนเต๋านิ่ง แล้วอ่านหน้าบน
     if (!reported && now - lastShake > 350) {
       var calm = dice.every(function (d) {
-        return d.body.velocity.norm() < 0.15 && d.body.angularVelocity.norm() < 0.3;
+        return d.body.velocity.norm() < 0.25 && d.body.angularVelocity.norm() < 0.45;
       });
       still = calm ? still + dt : 0;
-      if (still > 0.45) {
+      var forced = now - lastShake > 7000;   // กันรอนานเกิน
+      if (still > 0.45 || forced) {
         var infos = dice.map(function (d) { return topInfo(d.body); });
         var cocked = -1;
         infos.forEach(function (inf, k) { if (inf.up < 0.93) cocked = k; });
-        if (cocked >= 0) {
+        if (cocked >= 0 && nudges < 6 && !forced) {
+          nudges++;
           var b = dice[cocked].body;   // เต๋าเอียงพิงกัน: เขี่ยเบา ๆ
           b.velocity.y += 4;
           b.angularVelocity.x += (Math.random() - 0.5) * 8;
@@ -382,8 +394,12 @@
     dice.forEach(function (d) { d.mesh.visible = !c; });
     if (!c && reported && lastValues) { showResult(); setState('ผลออกแล้ว'); }
   }
+  function updateCountButtons() {
+    $('minus').disabled = count <= 1;
+    $('plus').disabled = count >= MAX_DICE;
+  }
   $('minus').onclick = function () { if (count > 1) { count--; store.set('dice.count', count); spawn(); reported = true; } };
-  $('plus').onclick = function () { if (count < 6) { count++; store.set('dice.count', count); spawn(); reported = true; } };
+  $('plus').onclick = function () { if (count < MAX_DICE) { count++; store.set('dice.count', count); spawn(); reported = true; } };
   $('shake').onclick = function () { audio(); autoUntil = performance.now() + 900; };
   $('cover').onclick = function () { setCovered(!covered); };
   $('snd').onclick = function () {

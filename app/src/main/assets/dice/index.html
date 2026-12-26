@@ -12,7 +12,9 @@ html,body{margin:0;height:100%;background:var(--bg);color:#fff;font-family:syste
 #title{font-size:18px;font-weight:700}
 #state{font-size:13px;color:var(--muted);background:#0d1320cc;padding:6px 10px;border-radius:10px}
 #result{position:fixed;left:0;right:0;top:54px;text-align:center;pointer-events:none}
-#faces{display:flex;gap:8px;justify-content:center;min-height:42px}
+#faces{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;min-height:42px;padding:0 12px}
+#faces.many{gap:5px}
+#faces.many canvas{width:30px;height:30px;border-radius:6px}
 #faces canvas{width:40px;height:40px;border-radius:8px;box-shadow:0 2px 8px #0008}
 #sum{font-size:40px;font-weight:800;margin-top:4px;color:var(--mint);line-height:1.1}
 #hint{font-size:14px;color:var(--muted);margin-top:2px}
@@ -23,6 +25,7 @@ button:active{filter:brightness(1.25)}
 #count{display:flex;align-items:center;gap:4px;background:var(--panel);border-radius:12px;padding:0 4px}
 #count span{min-width:58px;text-align:center;font-weight:600}
 #count button{min-width:44px;padding:0;background:transparent;font-size:22px}
+#count button:disabled{opacity:.3}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
