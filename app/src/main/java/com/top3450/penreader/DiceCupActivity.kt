@@ -124,7 +124,7 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
 
     // ---- วิเคราะห์จากคลิป ----
     private class VFrame(
-        val tMs: Long, val bmp: Bitmap, val found: Boolean,
+        val tMs: Long, val bmp: Bitmap?, val aspect: Float, val found: Boolean,
         val ux: Float, val uy: Float, val ax: Float, val ay: Float
     )
     private lateinit var frameView: ImageView
@@ -899,8 +899,18 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
             try {
                 mmr.setDataSource(this, uri)
                 val dur = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                val count = (dur / 66L).coerceIn(1L, 300L).toInt()
+                // อ่านทุกเฟรมจริงที่กล้องถ่ายมา: คลิปสโลว์โมชันมีเฟรมถี่ เลยได้วิเคราะห์ละเอียดจริง
+                // (การเอาคลิปมาสโลว์ซ้ำด้วยซอฟต์แวร์ไม่ได้เพิ่มเฟรมจริง จำนวนนี้จึงเท่าเดิม)
+                val CAP = 720
+                val nativeCount = if (Build.VERSION.SDK_INT >= 28)
+                    mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toIntOrNull() else null
+                val count = when {
+                    nativeCount != null && nativeCount in 2..20000 -> nativeCount.coerceAtMost(CAP)
+                    else -> (dur / 66L).coerceIn(1L, 300L).toInt()
+                }
                 val stepMs = if (count > 1) dur / count else 66L
+                val keepEvery = max(1, (count + 239) / 240)   // เก็บภาพไว้เล่นย้อนราว 240 เฟรม กันหน่วยความจำล้น
+                val dw0 = if (count > 300) 200 else 240
                 vt.requestPick(dx, dy)
                 var mpx = Float.NaN
                 var mpy = 0f
@@ -949,22 +959,26 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
                         sAx = 0f
                         sAy = 0f
                     }
-                    if (i < 15) {
+                    val asp = b.width.toFloat() / b.height
+                    if (t < 1000L) {   // หน้าเริ่ม: ช่วง ~1 วินาทีแรกก่อนปิดฝา
                         var d0 = DiceDetector.detect(yuv.lum, yuv.w, yuv.h, true, 18)
                         if (d0.isEmpty()) d0 = DiceDetector.detect(yuv.lum, yuv.w, yuv.h, false, 18)
                         sVotes.add(d0.map { it.value }.sorted())
                     }
-                    if (i >= count - 30) {
+                    if (t > dur - 1200L) {   // ผลจริง: ช่วง ~1 วินาทีท้ายคลิปตอนเปิดฝา
                         var d = DiceDetector.detect(yuv.lum, yuv.w, yuv.h, true, 18)
                         if (d.isEmpty()) d = DiceDetector.detect(yuv.lum, yuv.w, yuv.h, false, 18)
                         votes.add(d.map { it.value }.sorted())
                     }
-                    val dw = 240
-                    val dh = max(1, b.height * dw / b.width)
-                    val small = Bitmap.createScaledBitmap(b, dw, dh, true)
-                    val disp = small.copy(Bitmap.Config.RGB_565, false)
-                    if (small !== b) small.recycle()
-                    frames.add(VFrame(t, disp, r?.found == true, r?.ux ?: 0f, r?.uy ?: 0f, ax, ay))
+                    // เก็บภาพไว้เล่นย้อนบางเฟรม (คุมหน่วยความจำ) แต่คำนวณการขยับจากทุกเฟรม
+                    var disp: Bitmap? = null
+                    if (i % keepEvery == 0) {
+                        val dh = max(1, b.height * dw0 / b.width)
+                        val small = Bitmap.createScaledBitmap(b, dw0, dh, true)
+                        disp = small.copy(Bitmap.Config.RGB_565, false)
+                        if (small !== b) small.recycle()
+                    }
+                    frames.add(VFrame(t, disp, asp, r?.found == true, r?.ux ?: 0f, r?.uy ?: 0f, ax, ay))
                     val done = i + 1
                     main.post { actualView.text = "กำลังวิเคราะห์ภาพในคลิป… $done/$count" }
                 }
@@ -1005,15 +1019,14 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
         val t0 = SystemClock.uptimeMillis() + 400
         for (f in frames) {
             main.postAtTime({
-                frameView.setImageBitmap(f.bmp)
-                camOverlay.aspect = f.bmp.width.toFloat() / f.bmp.height
+                if (f.bmp != null) frameView.setImageBitmap(f.bmp)
+                camOverlay.aspect = f.aspect
                 camOverlay.found = f.found
                 if (f.found) {
                     camOverlay.px = f.ux
                     camOverlay.py = f.uy
-                    val asp = f.bmp.width.toFloat() / f.bmp.height
                     web.evaluateJavascript(
-                        String.format(Locale.US, "window.diceCupPose&&diceCupPose(%.4f,%.4f)", f.ux * asp * 0.4f, f.uy * 0.4f), null
+                        String.format(Locale.US, "window.diceCupPose&&diceCupPose(%.4f,%.4f)", f.ux * f.aspect * 0.4f, f.uy * 0.4f), null
                     )
                 }
                 camOverlay.invalidate()
