@@ -195,10 +195,10 @@ class CamOverlay(context: Context, private val onPick: (Float, Float) -> Unit) :
             val y = r.top + py * r.height()
             if (found) {
                 // ล็อคแล้ว: วงกลม + มุมกรอบสี่มุม ติดไปกับฝาปากกา
-                c.drawCircle(x, y, dp(14f), ring)
-                c.drawCircle(x, y, dp(3f), lockDot)
-                val s = dp(24f)
-                val l = dp(9f)
+                c.drawCircle(x, y, dp(7f), ring)
+                c.drawCircle(x, y, dp(2f), lockDot)
+                val s = dp(12f)
+                val l = dp(5f)
                 for (sx in intArrayOf(-1, 1)) {
                     for (sy in intArrayOf(-1, 1)) {
                         val cx = x + sx * s
@@ -207,10 +207,10 @@ class CamOverlay(context: Context, private val onPick: (Float, Float) -> Unit) :
                         c.drawLine(cx, cy, cx, cy - sy * l, ring)
                     }
                 }
-                c.drawText("ล็อค", x + s + dp(5f), y - s + dp(10f), lockText)
+                c.drawText("ล็อค", x + s + dp(4f), y - s + dp(9f), lockText)
             } else {
-                c.drawCircle(x, y, dp(22f), ringLost)
-                c.drawText("กำลังหา…", x + dp(26f), y + dp(5f), lostText)
+                c.drawCircle(x, y, dp(11f), ringLost)
+                c.drawText("กำลังหา…", x + dp(14f), y + dp(4f), lostText)
             }
         }
 
