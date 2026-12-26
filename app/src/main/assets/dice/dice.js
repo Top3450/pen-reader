@@ -223,6 +223,7 @@
       dice.push({ body: body, mesh: mesh });
     }
     $('cnt').textContent = count + ' ลูก';
+    if (window.Android && window.Android.onCount) { try { window.Android.onCount(count); } catch (e) { } }
     if (typeof updateCountButtons === 'function') updateCountButtons();
     clearResult('เขย่ามือถือ หรือกดปุ่ม เขย่า');
   }
@@ -271,6 +272,30 @@
     window.diceMotion(e.acceleration.x || 0, e.acceleration.y || 0, e.acceleration.z || 0);
   });
 
+  // ---------- โหมดวิจัย: การขยับมาจากกล้องที่ดูถ้วยจริง + เสียงกระทบจากไมค์ ----------
+  var research = false;
+  window.diceResearch = function (on) {
+    research = !!on;
+    $('title').textContent = research ? 'ถ้วยเต๋า: โหมดวิจัย' : 'ถ้วยเต๋าเสมือน';
+    $('res').classList.toggle('on', research);
+    clearResult(research ? 'เขย่าถ้วยจริงหน้ากล้อง แอพจำลองจากภาพ + เสียง' : 'เขย่ามือถือ หรือกดปุ่ม เขย่า');
+    reported = true;
+  };
+  // เสียงกระทบหนึ่งครั้ง (ตรวจจากไมค์) = เต๋าลูกหนึ่งชนผนัง
+  window.diceHit = function (strength) {
+    if (!dice.length) return;
+    var s = Math.max(0, Math.min(1, strength));
+    var d = dice[Math.floor(Math.random() * dice.length)].body;
+    var a = Math.random() * Math.PI * 2;
+    d.velocity.x += Math.cos(a) * (3 + s * 9);
+    d.velocity.z += Math.sin(a) * (3 + s * 9);
+    d.velocity.y += 2 + s * 5;
+    d.angularVelocity.x += (Math.random() - 0.5) * 18 * s;
+    d.angularVelocity.z += (Math.random() - 0.5) * 18 * s;
+    lastShake = performance.now();
+    if (reported) { reported = false; clearResult(''); }
+  };
+
   var shakeOffset = new THREE.Vector3();
   var lastShake = -1e9, still = 0, reported = true, nudges = 0;
 
@@ -313,7 +338,7 @@
       setState('กำลังเขย่า…');
     }
     // เสียงดังเป็นจังหวะ (เช่นเคาะโต๊ะ) = เต๋าเด้ง
-    if (sound > 0.3 && soundPrev <= 0.3 && now - lastBang > 150) {
+    if (!research && sound > 0.3 && soundPrev <= 0.3 && now - lastBang > 150) {
       lastBang = now;
       dice.forEach(function (d) {
         d.body.velocity.y += 6 + sound * 10;
@@ -350,6 +375,9 @@
         } else {
           reported = true;
           lastValues = infos.map(function (inf) { return inf.value; });
+          if (window.Android && window.Android.onPrediction) {
+            try { window.Android.onPrediction(JSON.stringify(lastValues)); } catch (e) { }
+          }
           if (covered) {
             $('faces').innerHTML = '';
             $('sum').textContent = '?';
@@ -357,7 +385,7 @@
             setState('เต๋านิ่งแล้ว');
           } else {
             showResult();
-            setState('ผลออกแล้ว');
+            setState(research ? 'ผลคาดการณ์ออกแล้ว' : 'ผลออกแล้ว');
           }
         }
       }
@@ -409,6 +437,10 @@
     if (soundOn) audio();
   };
   $('snd').classList.toggle('on', soundOn);
+  if (window.Android && window.Android.toggleResearch) {
+    $('res').style.display = '';
+    $('res').onclick = function () { window.Android.toggleResearch(); };
+  }
   window.diceShakeNow = function () { autoUntil = performance.now() + 900; };
 
   // ---------- วนลูป ----------
