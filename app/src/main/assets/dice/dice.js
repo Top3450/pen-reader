@@ -131,8 +131,27 @@
   world.solver.iterations = 14;
   var matCup = new CANNON.Material('cup');
   var matDie = new CANNON.Material('die');
-  world.addContactMaterial(new CANNON.ContactMaterial(matCup, matDie, { friction: 0.28, restitution: 0.35 }));
-  world.addContactMaterial(new CANNON.ContactMaterial(matDie, matDie, { friction: 0.2, restitution: 0.3 }));
+  // ค่าฟิสิกส์ที่เทรนได้ (ปรับให้เสียงกระทบและเวลานิ่งตรงกับของจริง)
+  var P = { gain: 9, hit: 1, rest: 0.35, fric: 0.28, damp: 0.08 };
+  var savedP = store.get('dice.params', null);
+  if (savedP) for (var pk in savedP) if (pk in P) P[pk] = +savedP[pk];
+  var cmCup = new CANNON.ContactMaterial(matCup, matDie, { friction: P.fric, restitution: P.rest });
+  var cmDie = new CANNON.ContactMaterial(matDie, matDie, { friction: P.fric * 0.7, restitution: P.rest * 0.85 });
+  world.addContactMaterial(cmCup);
+  world.addContactMaterial(cmDie);
+  function applyParams() {
+    cmCup.friction = P.fric; cmCup.restitution = P.rest;
+    cmDie.friction = P.fric * 0.7; cmDie.restitution = P.rest * 0.85;
+    dice.forEach(function (d) { d.body.linearDamping = P.damp; d.body.angularDamping = P.damp; });
+  }
+  window.diceSetParams = function (j) {
+    try {
+      var o = typeof j === 'string' ? JSON.parse(j) : j;
+      for (var k in o) if (k in P) P[k] = +o[k];
+      store.set('dice.params', P);
+      applyParams();
+    } catch (e) { }
+  };
 
   function staticPlane(axisX, angle, y) {
     var b = new CANNON.Body({ mass: 0, material: matCup });
@@ -201,7 +220,7 @@
     dice = [];
     var sc = count > 6 ? 0.72 : 1;   // เต๋าเยอะ: ย่อลูกลงให้กลิ้งได้ไม่ซ้อนกัน
     for (var k = 0; k < count; k++) {
-      var body = new CANNON.Body({ mass: 1, material: matDie, linearDamping: 0.08, angularDamping: 0.08 });
+      var body = new CANNON.Body({ mass: 1, material: matDie, linearDamping: P.damp, angularDamping: P.damp });
       body.addShape(new CANNON.Box(new CANNON.Vec3(HALF * sc, HALF * sc, HALF * sc)));
       var ring = k < 6 ? 0 : 1;
       var inRing = ring === 0 ? Math.min(count, 6) : count - 6;
@@ -212,7 +231,12 @@
       body.addEventListener('collide', function (e) {
         var v = 0;
         try { v = Math.abs(e.contact.getImpactVelocityAlongNormal()); } catch (err) { }
-        if (v > 2.5) click(v);
+        if (v > 2.5) {
+          click(v);
+          // นับแบบเดียวกับตัวจับเสียงจริง: แรงพอได้ยิน และห่างกันอย่างน้อย 45 มิลลิวินาที
+          var tn = performance.now();
+          if (!reported && v > 4 && tn - lastHitT > 45) { rollHits++; lastHitT = tn; }
+        }
       });
       world.add(body);
       var mesh = new THREE.Mesh(dieGeo, faceMats);
@@ -284,7 +308,7 @@
   // เสียงกระทบหนึ่งครั้ง (ตรวจจากไมค์) = เต๋าลูกหนึ่งชนผนัง
   window.diceHit = function (strength) {
     if (!dice.length) return;
-    var s = Math.max(0, Math.min(1, strength));
+    var s = Math.max(0, Math.min(1, strength)) * P.hit;
     var d = dice[Math.floor(Math.random() * dice.length)].body;
     var a = Math.random() * Math.PI * 2;
     d.velocity.x += Math.cos(a) * (3 + s * 9);
@@ -293,16 +317,16 @@
     d.angularVelocity.x += (Math.random() - 0.5) * 18 * s;
     d.angularVelocity.z += (Math.random() - 0.5) * 18 * s;
     lastShake = performance.now();
-    if (reported) { reported = false; clearResult(''); }
+    if (reported) { reported = false; rollStart = lastShake; rollHits = 0; clearResult(''); }
   };
 
   var shakeOffset = new THREE.Vector3();
-  var lastShake = -1e9, still = 0, reported = true, nudges = 0;
+  var lastShake = -1e9, still = 0, reported = true, nudges = 0, rollStart = 0, rollHits = 0, lastHitT = 0;
 
   function applyShake(ax, ay, az, dt) {
     // ถ้วยขยับตามมือถือ เต๋าข้างในโดนแรงเฉื่อยทิศตรงข้าม
     var mag = Math.sqrt(ax * ax + ay * ay + az * az);
-    var gain = 9;
+    var gain = P.gain;
     dice.forEach(function (d) {
       var b = d.body;
       b.velocity.x += -ax * gain * dt;
@@ -333,6 +357,8 @@
       nudges = 0;
       if (reported) {
         reported = false;
+        rollStart = now;
+        rollHits = 0;
         clearResult(covered ? 'ปิดถ้วยอยู่ เขย่าได้เต็มที่' : '');
       }
       setState('กำลังเขย่า…');
@@ -348,7 +374,7 @@
         d.body.angularVelocity.z += (Math.random() - 0.5) * 20 * sound;
       });
       lastShake = now;
-      if (reported) { reported = false; clearResult(''); }
+      if (reported) { reported = false; rollStart = now; rollHits = 0; clearResult(''); }
       setState('ได้ยินเสียง: เต๋าเด้ง');
     }
     soundPrev = sound;
@@ -375,6 +401,13 @@
         } else {
           reported = true;
           lastValues = infos.map(function (inf) { return inf.value; });
+          if (window.Android && window.Android.onRollStats) {
+            try {
+              window.Android.onRollStats(JSON.stringify({
+                hits: rollHits, dur: Math.max(0, (lastShake - rollStart) / 1000), settle: Math.max(0, (now - lastShake) / 1000)
+              }));
+            } catch (e) { }
+          }
           if (window.Android && window.Android.onPrediction) {
             try { window.Android.onPrediction(JSON.stringify(lastValues)); } catch (e) { }
           }

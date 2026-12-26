@@ -35,6 +35,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -65,6 +66,8 @@ import java.util.Random
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.pow
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -127,6 +130,15 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
     private var pendingVideo: Uri? = null
     private var videoTruth: List<Int>? = null
     @Volatile private var analyzing = false
+
+    // ---- เทรนแบบจำลอง: ค่าที่วัดได้ต่อรอบ ----
+    private var rollStartReal = 0L
+    private var realHits = 0
+    private var lastRealMotion = 0L
+    private var lastRealOnset = 0L
+    private var simStats: JSONObject? = null
+    private var videoReal: DoubleArray? = null
+    private var trialFeatures: JSONObject? = null
     private val replayToken = Any()
     private val videoPicker =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -163,6 +175,12 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
         web.settings.domStorageEnabled = true
         web.settings.mediaPlaybackRequiresUserGesture = false
         web.addJavascriptInterface(Bridge(), "Android")
+        web.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                val pj = prefs.getString("params", null)
+                if (pj != null) web.evaluateJavascript("window.diceSetParams&&diceSetParams($pj)", null)
+            }
+        }
         web.loadUrl("file:///android_asset/dice/index.html")
 
         buildUi()
@@ -254,6 +272,7 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
             addView(btn("อ่านผลจริงจากกล้อง") { startTruthRead() })
             addView(btn("ใส่ผลจริงเอง") { toggleEntry() })
             addView(btn("บันทึกผล") { saveTrial() })
+            addView(btn("เทรนแบบจำลอง") { trainModel() })
             addView(btn("ส่งออก CSV") { exportCsv() })
             addView(btn("ล้างสถิติ") { clearStats() })
         }
@@ -439,6 +458,10 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
             val sx = aXs.coerceIn(-40f, 40f)
             val sy = (-aYs).coerceIn(-40f, 40f)   // ภาพแกน y ชี้ลง โลกแกน y ชี้ขึ้น
             web.evaluateJavascript(String.format(Locale.US, "window.diceMotion&&diceMotion(%.3f,%.3f,0)", sx, sy), null)
+            if (hypot(sx, sy) > 1.6f) {
+                if (rollStartReal == 0L) rollStartReal = r.t
+                lastRealMotion = r.t
+            }
         } else {
             vX = 0f
             vY = 0f
@@ -580,9 +603,73 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
             chSum += c[2]
         }
         val k = arr.length()
-        return String.format(Locale.US,
+        val train = prefs.getString("lastTrain", null)
+        val trainLine = if (train == null) "\nยังไม่ได้เทรนแบบจำลอง" else "\n$train"
+        return trainLine.let { tl -> String.format(Locale.US,
             "ทดลอง %d ครั้ง · ตรงต่อลูก %.0f%% (สุ่มเดา %.0f%%) · ตรงทั้งชุด %.0f%% (สุ่ม %.0f%%) · ผลรวมคลาดเฉลี่ย %.1f (สุ่ม %.1f)",
-            k, hit / k * 100, chHit / k * 100, exact * 100.0 / k, chExact / k * 100, sumErr / k, chSum / k)
+            k, hit / k * 100, chHit / k * 100, exact * 100.0 / k, chExact / k * 100, sumErr / k, chSum / k) + tl }
+    }
+
+    private fun resetRealRoll() {
+        rollStartReal = 0L
+        realHits = 0
+        lastRealMotion = 0L
+        lastRealOnset = 0L
+    }
+
+    private fun defaultParams() = JSONObject().apply {
+        put("gain", 9.0); put("hit", 1.0); put("rest", 0.35); put("fric", 0.28); put("damp", 0.08)
+    }
+
+    private fun loadParams(): JSONObject = try {
+        prefs.getString("params", null)?.let { JSONObject(it) } ?: defaultParams()
+    } catch (e: Exception) {
+        defaultParams()
+    }
+
+    /**
+     * เทรน: เทียบค่าที่วัดได้จากของจริงกับแบบจำลอง (เฉพาะรอบหลังเทรนครั้งก่อน)
+     * แล้วปรับค่าเด้ง/แรง/หน่วง/เสียดทาน ให้จำนวนเสียงกระทบและเวลานิ่งใกล้ของจริง
+     */
+    private fun trainModel() {
+        val since = prefs.getLong("trainedAt", 0L)
+        val arr = loadTrials()
+        var n = 0
+        var rh = 0.0
+        var sh = 0.0
+        var rs = 0.0
+        var ss = 0.0
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            if (o.optLong("time") <= since || !o.has("realHits") || !o.has("simHits")) continue
+            n++
+            rh += o.getDouble("realHits")
+            sh += o.getDouble("simHits")
+            rs += o.getDouble("realSettle")
+            ss += o.getDouble("simSettle")
+        }
+        if (n < 5) {
+            Toast.makeText(this, "ต้องมีผลทดลองที่บันทึกหลังเทรนครั้งก่อนอย่างน้อย 5 รอบ (ตอนนี้ $n)", Toast.LENGTH_LONG).show()
+            return
+        }
+        rh /= n; sh /= n; rs /= n; ss /= n
+        val p = loadParams()
+        val hitRatio = (rh + 0.5) / (sh + 0.5)        // > 1 = ของจริงกระทบบ่อยกว่า
+        val settleRatio = (ss + 0.05) / (rs + 0.05)   // > 1 = แบบจำลองนิ่งช้ากว่า
+        p.put("rest", (p.getDouble("rest") * hitRatio.pow(0.35)).coerceIn(0.1, 0.75))
+        p.put("gain", (p.getDouble("gain") * hitRatio.pow(0.25)).coerceIn(4.0, 20.0))
+        p.put("damp", (p.getDouble("damp") * settleRatio.pow(0.6)).coerceIn(0.01, 0.6))
+        p.put("fric", (p.getDouble("fric") * settleRatio.pow(0.3)).coerceIn(0.05, 0.8))
+        prefs.edit()
+            .putString("params", p.toString())
+            .putLong("trainedAt", System.currentTimeMillis())
+            .putString("lastTrain", String.format(Locale.US,
+                "เทรนจาก %d รอบ: เสียงกระทบ จริง %.1f / จำลอง %.1f ต่อรอบ · เวลานิ่ง จริง %.2f / จำลอง %.2f วิ",
+                n, rh, sh, rs, ss))
+            .apply()
+        web.evaluateJavascript("window.diceSetParams&&diceSetParams($p)", null)
+        refreshPanel()
+        Toast.makeText(this, "ปรับแบบจำลองแล้ว ทดลองต่ออีกสัก 5 รอบ แล้วกดเทรนอีกครั้ง", Toast.LENGTH_LONG).show()
     }
 
     private fun saveTrial() {
@@ -601,7 +688,16 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
             put("time", System.currentTimeMillis())
             put("pred", p.sorted().joinToString(" "))
             put("actual", a.sorted().joinToString(" "))
+            val f = trialFeatures
+            if (f != null) {
+                put("realHits", f.getDouble("realHits"))
+                put("realSettle", f.getDouble("realSettle"))
+                put("simHits", f.getDouble("simHits"))
+                put("simSettle", f.getDouble("simSettle"))
+                put("params", loadParams().toString())
+            }
         })
+        trialFeatures = null
         prefs.edit().putString("trials", arr.toString()).apply()
         lastPred = null
         actual = null
@@ -662,6 +758,8 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
 
     private fun goLiveCam() {
         stopReplay()
+        videoReal = null
+        resetRealRoll()
         pendingVideo = null
         videoTruth = null
         frameView.setImageDrawable(null)
@@ -810,9 +908,13 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
                 .groupingBy { it.joinToString(",") }.eachCount()
                 .maxByOrNull { it.value }?.key?.split(",")?.map { it.toInt() }
             val tracked = frames.count { it.found }
+            val lastMove = frames.lastOrNull { hypot(it.ax, it.ay) > 1.6f }?.tMs ?: 0L
+            val lastOn = onsets.lastOrNull()?.first ?: lastMove
+            val vReal = doubleArrayOf(onsets.size.toDouble(), max(0L, lastOn - lastMove) / 1000.0)
             main.post {
                 analyzing = false
                 if (frames.isEmpty()) return@post
+                videoReal = vReal
                 startReplay(frames, onsets, truth, tracked)
             }
         }.start()
@@ -1029,7 +1131,13 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
                         lastOnset = now
                         val s = (rms / 8000.0).coerceIn(0.0, 1.0)
                         runOnUiThread {
-                            web.evaluateJavascript(String.format(Locale.US, "window.diceHit&&diceHit(%.3f)", s), null)
+                            if (frameView.visibility != View.VISIBLE) {
+                                web.evaluateJavascript(String.format(Locale.US, "window.diceHit&&diceHit(%.3f)", s), null)
+                                val t = SystemClock.uptimeMillis()
+                                realHits++
+                                lastRealOnset = t
+                                if (rollStartReal == 0L) rollStartReal = t
+                            }
                         }
                     }
                     avg = if (avg == 0.0) e else avg * 0.97 + e * 0.03
@@ -1086,9 +1194,28 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
         }
 
         @JavascriptInterface
+        fun onRollStats(json: String) {
+            runOnUiThread {
+                simStats = try { JSONObject(json) } catch (e: Exception) { null }
+            }
+        }
+
+        @JavascriptInterface
         fun onPrediction(json: String) {
             runOnUiThread {
                 if (!research) return@runOnUiThread
+                val real = if (frameView.visibility == View.VISIBLE) videoReal else doubleArrayOf(
+                    realHits.toDouble(),
+                    max(0L, lastRealOnset - lastRealMotion) / 1000.0
+                )
+                val sim = simStats
+                trialFeatures = if (real != null && sim != null) JSONObject().apply {
+                    put("realHits", real[0])
+                    put("realSettle", real[1])
+                    put("simHits", sim.optDouble("hits", 0.0))
+                    put("simSettle", sim.optDouble("settle", 0.0))
+                } else null
+                if (frameView.visibility != View.VISIBLE) resetRealRoll()
                 try {
                     val a = JSONArray(json)
                     lastPred = List(a.length()) { a.getInt(it) }
