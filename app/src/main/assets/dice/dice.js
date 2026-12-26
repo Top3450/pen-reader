@@ -266,6 +266,27 @@
     spawn(f);
     clearResult('หน้าเริ่ม: ' + f.join(' ') + ' · เขย่าได้เลย');
   };
+  // ใช้หน้าที่กล้อง/คลิปอ่านได้ แต่ "ไม่เปลี่ยนจำนวนเต๋า" ที่ผู้ใช้ตั้งไว้
+  // ถ้ากล้องเห็นจำนวนไม่ตรง จะใส่เท่าที่มี ที่เหลือคงหน้าเดิม
+  window.diceApplyStartFaces = function (faces) {
+    if (!faces || !faces.length || !dice.length) return;
+    var f = faces.map(function (v) { return Math.max(1, Math.min(6, v | 0)); });
+    var sc = dice.length > 6 ? 0.72 : 1;
+    for (var k = 0; k < dice.length && k < f.length; k++) {
+      var q = faceUpQuat(f[k], Math.random() * Math.PI * 2);
+      dice[k].body.quaternion.set(q.x, q.y, q.z, q.w);
+      dice[k].body.position.y = cupBody.position.y + HALF * sc + 0.005;
+      dice[k].body.velocity.set(0, 0, 0);
+      dice[k].body.angularVelocity.set(0, 0, 0);
+    }
+    reported = true;
+    lastValues = null;
+    var now = currentFaces();
+    var note = f.length === dice.length ? '' : ' (กล้องเห็น ' + f.length + ' ลูก · ใช้ ' + Math.min(f.length, dice.length) + ' ลูกตามที่ตั้งไว้)';
+    clearResult('หน้าเริ่ม: ' + now.join(' ') + note + ' · เขย่าได้เลย');
+    notifyStart();
+    snapshotRest();
+  };
 
   function spawn(faces) {
     dice.forEach(function (d) { world.remove(d.body); scene.remove(d.mesh); });

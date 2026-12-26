@@ -546,8 +546,9 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
             startView.text = "หน้าเริ่ม: อ่านไม่ได้ ลองใหม่ หรือแตะเต๋าในตัวจำลองเพื่อตั้งเอง"
             return
         }
-        web.evaluateJavascript("window.diceSetStart&&diceSetStart(${JSONArray(best)})", null)
-        Toast.makeText(this, "ตั้งหน้าเริ่มตามกล้อง: ${best.joinToString(" ")}", Toast.LENGTH_SHORT).show()
+        // อ่านหน้าเริ่มอย่างเดียว ไม่เปลี่ยนจำนวนเต๋าที่ผู้ใช้ตั้งไว้
+        web.evaluateJavascript("window.diceApplyStartFaces&&diceApplyStartFaces(${JSONArray(best)})", null)
+        Toast.makeText(this, "อ่านหน้าเริ่มตามกล้อง: ${best.joinToString(" ")} (จำนวนเต๋าคงเดิม)", Toast.LENGTH_SHORT).show()
     }
 
     private fun majority(votes: List<List<Int>>): List<Int>? = votes.filter { it.isNotEmpty() }
@@ -986,7 +987,7 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
                 if (frames.isEmpty()) return@post
                 videoReal = vReal
                 val sf = majority(sVotes)
-                if (sf != null) web.evaluateJavascript("window.diceSetStart&&diceSetStart(${JSONArray(sf)})", null)
+                if (sf != null) web.evaluateJavascript("window.diceApplyStartFaces&&diceApplyStartFaces(${JSONArray(sf)})", null)
                 startReplay(frames, onsets, truth, tracked)
             }
         }.start()
