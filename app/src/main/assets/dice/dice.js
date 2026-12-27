@@ -240,8 +240,10 @@
   }
   function currentFaces() { return dice.map(function (d) { return topInfo(d.body).value; }); }
   function notifyStart() {
+    var cf = currentFaces();
+    store.set('dice.faces', cf);   // จำหน้าปัจจุบันไว้ เปิดหน้าใหม่จะได้ไม่สุ่มใหม่
     if (window.Android && window.Android.onStart) {
-      try { window.Android.onStart(JSON.stringify(currentFaces())); } catch (e) { }
+      try { window.Android.onStart(JSON.stringify(cf)); } catch (e) { }
     }
   }
   function placeResting(faces) {
@@ -257,6 +259,7 @@
       d.body.velocity.set(0, 0, 0);
       d.body.angularVelocity.set(0, 0, 0);
     });
+    store.set('dice.faces', faces.slice(0, n));
   }
   window.diceSetStart = function (faces) {
     if (!faces || !faces.length) return;
@@ -289,6 +292,9 @@
   };
 
   function spawn(faces) {
+    // จำหน้าที่แสดงอยู่ไว้ก่อน จะได้ไม่สุ่มใหม่เองตอนเปลี่ยนจำนวนหรือเปิดหน้าใหม่
+    var keep = dice.map(function (d) { return topInfo(d.body).value; });
+    var saved = store.get('dice.faces', []);
     dice.forEach(function (d) { world.remove(d.body); scene.remove(d.mesh); });
     dice = [];
     var sc = count > 6 ? 0.72 : 1;   // เต๋าเยอะ: ย่อลูกลงให้กลิ้งได้ไม่ซ้อนกัน
@@ -322,7 +328,11 @@
     $('cnt').textContent = count + ' ลูก';
     if (window.Android && window.Android.onCount) { try { window.Android.onCount(count); } catch (e) { } }
     if (typeof updateCountButtons === 'function') updateCountButtons();
-    var f = faces || dice.map(function () { return 1 + Math.floor(Math.random() * 6); });
+    // ไม่สุ่มหน้าเอง: ใช้หน้าที่ส่งมา > หน้าที่แสดงอยู่เดิม > หน้าที่บันทึกไว้ > 1
+    var f = dice.map(function (_, k) {
+      var v = faces ? faces[k] : (keep[k] || saved[k]);
+      return v ? Math.max(1, Math.min(6, v | 0)) : 1;
+    });
     placeResting(f);
     reported = true;
     lastValues = null;
