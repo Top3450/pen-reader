@@ -152,6 +152,7 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
     private lateinit var ensView: TextView
     private var lastConf: Double? = null
     private val replayToken = Any()
+    private var lastFrames: List<VFrame> = emptyList()
     private val videoPicker =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) prepareVideo(uri)
@@ -302,6 +303,7 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
             addView(btn("อัปโหลดคลิป") { if (!analyzing) videoPicker.launch(arrayOf("video/*")) })
             addView(btn("เริ่มวิเคราะห์ใหม่") { restartAnalysis() })
             addView(btn("กล้องสด") { goLiveCam() })
+            addView(btn("ดูช้า ๆ") { watchSlow() })
             addView(btn("อ่านผลจริงจากกล้อง") { startTruthRead() })
             addView(btn("ใส่ผลจริงเอง") { toggleEntry() })
             addView(btn("บันทึกผล") { saveTrial() })
@@ -1072,8 +1074,36 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
         }.start()
     }
 
+    /** เล่นคลิปที่วิเคราะห์แล้วแบบสโลว์โมชัน พร้อมจุดจับถ้วย ให้เห็นการวิเคราะห์ชัด ๆ (ไม่ยุ่งกับการจำลอง) */
+    private fun watchSlow() {
+        if (analyzing) return
+        if (lastFrames.isEmpty()) {
+            Toast.makeText(this, "อัปโหลดและวิเคราะห์คลิปก่อน", Toast.LENGTH_SHORT).show()
+            return
+        }
+        stopReplay()
+        previewView.visibility = View.GONE
+        frameView.visibility = View.VISIBLE
+        camOverlay.hasTarget = true
+        val slow = 4f   // ช้าลง 4 เท่า
+        val t0 = SystemClock.uptimeMillis() + 300
+        for (f in lastFrames) {
+            main.postAtTime({
+                if (f.bmp != null) frameView.setImageBitmap(f.bmp)
+                camOverlay.aspect = f.aspect
+                camOverlay.found = f.found
+                if (f.found) { camOverlay.px = f.ux; camOverlay.py = f.uy }
+                camOverlay.invalidate()
+            }, replayToken, t0 + (f.tMs * slow).toLong())
+        }
+        val end = lastFrames.last().tMs
+        main.postAtTime({ actualView.text = "ดูช้า ๆ จบแล้ว · กดอีกครั้งเพื่อดูซ้ำ" }, replayToken, t0 + (end * slow).toLong() + 200)
+        actualView.text = "กำลังเล่นช้า 4 เท่า · ดูจุดจับถ้วยตามการเขย่า"
+    }
+
     private fun startReplay(frames: List<VFrame>, onsets: List<Pair<Long, Float>>, truth: List<Int>?, tracked: Int) {
         stopReplay()
+        lastFrames = frames
         videoTruth = truth
         lastPred = null
         actual = null
