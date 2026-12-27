@@ -102,6 +102,7 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
     private lateinit var predView: TextView
     private lateinit var actualView: TextView
     private lateinit var statsView: TextView
+    private lateinit var physView: TextView
     private lateinit var entryRow: LinearLayout
     private val exec: ExecutorService = Executors.newSingleThreadExecutor()
     private var provider: ProcessCameraProvider? = null
@@ -286,6 +287,11 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
             textSize = 15f
             setTextColor(Color.WHITE)
         }
+        physView = TextView(this).apply {
+            textSize = 13f
+            setTextColor(0xFFCFE3FF.toInt())
+            visibility = View.GONE
+        }
         statsView = TextView(this).apply {
             textSize = 12f
             setTextColor(MainActivity.C_MUTED)
@@ -317,6 +323,7 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
             addView(startView)
             addView(predView)
             addView(ensView)
+            addView(physView)
             addView(actualView)
             addView(HorizontalScrollView(this@DiceCupActivity).apply {
                 isHorizontalScrollBarEnabled = false
@@ -748,6 +755,21 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
         Toast.makeText(this, "ปรับแบบจำลองแล้ว ทดลองต่ออีกสัก 5 รอบ แล้วกดเทรนอีกครั้ง", Toast.LENGTH_LONG).show()
     }
 
+    /** แสดงค่าฟิสิกส์ของการเขย่าที่วัดได้ (จำนวนกระทบ+เวลา) และสรุปโอกาสทายจากจำนวนกระทบ */
+    private fun showPhysics(impacts: Int, durSec: Float) {
+        val d = durSec.coerceAtLeast(0.1f)
+        val rate = impacts / d
+        val verdict = when {
+            impacts <= 3 -> "พอมีบ้าง (เขย่าเบา เต๋าแทบไม่พลิก)"
+            impacts <= 8 -> "ต่ำ"
+            else -> "เท่าการเดาสุ่ม (เขย่าจนสุ่มเต็มที่)"
+        }
+        physView.text = String.format(Locale.US,
+            "ฟิสิกส์การเขย่า: กระทบ %d ครั้ง · นาน %.1f วิ · %.1f ครั้ง/วิ\nโอกาสทายหน้าได้: %s",
+            impacts, d, rate, verdict)
+        physView.visibility = View.VISIBLE
+    }
+
     private fun saveTrial() {
         val p = lastPred
         val a = actual
@@ -1033,13 +1055,16 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
                 .groupingBy { it.joinToString(",") }.eachCount()
                 .maxByOrNull { it.value }?.key?.split(",")?.map { it.toInt() }
             val tracked = frames.count { it.found }
+            val firstMove = frames.firstOrNull { hypot(it.ax, it.ay) > 1.6f }?.tMs ?: 0L
             val lastMove = frames.lastOrNull { hypot(it.ax, it.ay) > 1.6f }?.tMs ?: 0L
             val lastOn = onsets.lastOrNull()?.first ?: lastMove
             val vReal = doubleArrayOf(onsets.size.toDouble(), max(0L, lastOn - lastMove) / 1000.0)
+            val shakeSec = max(0L, lastMove - firstMove) / 1000f
             main.post {
                 analyzing = false
                 if (frames.isEmpty()) return@post
                 videoReal = vReal
+                showPhysics(onsets.size, shakeSec)
                 val sf = majority(sVotes)
                 if (sf != null) web.evaluateJavascript("window.diceApplyStartFaces&&diceApplyStartFaces(${JSONArray(sf)})", null)
                 startReplay(frames, onsets, truth, tracked)
@@ -1386,6 +1411,9 @@ class DiceCupActivity : ComponentActivity(), SensorEventListener {
         fun onRollStats(json: String) {
             runOnUiThread {
                 simStats = try { JSONObject(json) } catch (e: Exception) { null }
+                if (research && frameView.visibility != View.VISIBLE && realHits > 0) {
+                    showPhysics(realHits, max(0L, lastRealOnset - rollStartReal) / 1000f)
+                }
             }
         }
 
