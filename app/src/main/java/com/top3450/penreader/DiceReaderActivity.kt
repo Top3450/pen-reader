@@ -319,19 +319,34 @@ class DiceReaderActivity : ComponentActivity() {
         val buf = plane.buffer
         val row = plane.rowStride
         val pix = plane.pixelStride
+        val uBuf = img.planes[1].buffer
+        val vBuf = img.planes[2].buffer
+        val uvRow = img.planes[1].rowStride
+        val uvPix = img.planes[1].pixelStride
         val f = max(2, img.width / 320)
         val w = img.width / f
         val h = img.height / f
         val lum = IntArray(w * h)
+        val px = IntArray(w * h)
         for (y in 0 until h) {
             val yy = y * f
             for (x in 0 until w) {
-                val i = yy * row + (x * f) * pix
-                lum[y * w + x] = ((buf.get(i).toInt() and 0xFF) + (buf.get(i + pix).toInt() and 0xFF) +
-                    (buf.get(i + row).toInt() and 0xFF) + (buf.get(i + row + pix).toInt() and 0xFF)) shr 2
+                val xx = x * f
+                val yv = ((buf.get(yy * row + xx * pix).toInt() and 0xFF) + (buf.get(yy * row + (xx + 1) * pix).toInt() and 0xFF) +
+                    (buf.get((yy + 1) * row + xx * pix).toInt() and 0xFF) + (buf.get((yy + 1) * row + (xx + 1) * pix).toInt() and 0xFF)) shr 2
+                lum[y * w + x] = yv
+                val uvI = (yy / 2) * uvRow + (xx / 2) * uvPix
+                val u = (uBuf.get(uvI).toInt() and 0xFF) - 128
+                val v = (vBuf.get(uvI).toInt() and 0xFF) - 128
+                val r = (yv + ((91881 * v) shr 16)).coerceIn(0, 255)
+                val g = (yv - ((22554 * u + 46802 * v) shr 16)).coerceIn(0, 255)
+                val b = (yv + ((116130 * u) shr 16)).coerceIn(0, 255)
+                px[y * w + x] = (r shl 16) or (g shl 8) or b
             }
         }
-        val raw = DiceDetector.detect(lum, w, h, darkPips, sens)
+        // ตัวอ่านหน้าบนแบบ 3 มิติก่อน (แม่นกว่า) ถ้าไม่เจอค่อยใช้ตัวนับแต้มเดิม
+        var raw = TopFaceReader.read(px, w, h, 6)
+        if (raw.isEmpty()) raw = DiceDetector.detect(lum, w, h, darkPips, sens)
         val swap = rot % 180 != 0
         val up = raw.map {
             val u = ColorTracker.toUpright(it.cx, it.cy, rot)

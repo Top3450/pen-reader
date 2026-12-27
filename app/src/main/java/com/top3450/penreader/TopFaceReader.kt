@@ -202,45 +202,74 @@ object TopFaceReader {
         var bestV = 0
         var best = if (flat) MIN_FLAT else MIN_SCORE
         val smp = FloatArray(G * G)
-        for (yi in 0 until 18) {
+
+        // ประเมินท่าหนึ่ง (yaw=yi*5°, grow=gi, pitch=25+pi*5°) กวาดเลื่อนศูนย์กลาง ±offs
+        // อัปเดต best/bestV ทั่วทั้งฟังก์ชัน และคืนคะแนนดีสุดของท่านี้ (ไว้เลือกท่าหยาบ)
+        fun eval(yi: Int, gi: Int, pi: Int, offs: Int): Float {
             val yaw = yi * 5.0 * PI / 180
             val c = cos(yaw).toFloat()
             val s = sin(yaw).toFloat()
-            for (grow in floatArrayOf(1f, 1.08f)) {
-                val half = bw * grow / (2f * (c + s))
-                for (pi in 0 until 12) {
-                    val pit = (25 + pi * 5) * PI / 180
-                    val sp = sin(pit).toFloat()
-                    val cp = cos(pit).toFloat()
-                    val needH = bw * grow * sp + if (flat) 0f else 2f * half * cp
-                    if (needH < bh * 0.90f || needH > bh * 1.16f) continue
-                    val err = outlineError(edge, bw, bh, half, c, s, sp, if (flat) 0f else cp, needH)
-                    if (err > 0.10f) continue
-                    val topY = -(needH - bh) / 2f + bw * grow * sp / 2f   // กลางหน้าบน
-                    for (oy in (if (flat) -3 else -1)..1) for (ox in -1..1) {
-                        val cx = bw / 2f + ox * bw * 0.04f
-                        val cy = topY + oy * bh * 0.04f
-                        var sum = 0f
-                        for (j in 0 until G) for (i in 0 until G) {
-                            val u = ((i + 0.5f) / G * 2f - 1f) * half
-                            val t = ((j + 0.5f) / G * 2f - 1f) * half
-                            val x = (cx + u * c - t * s).toInt()
-                            val y = (cy + (u * s + t * c) * sp).toInt()
-                            val edge = i == 0 || j == 0 || i == G - 1 || j == G - 1
-                            val v = if (!edge && x in 0 until bw && y in 0 until bh && dark[y * bw + x]) 1f else 0f
-                            smp[j * G + i] = v
-                            sum += v
-                        }
-                        if (sum < 3f || sum > G * G * 0.6f) continue
-                        val norm = sqrt(sum - sum * sum / (G * G))
-                        for (tp in templates) {
-                            var dot = 0f
-                            for (k in smp.indices) if (smp[k] > 0f) dot += tp.m[k]
-                            val sc = dot / norm - err * 2f
-                            if (sc > best) { best = sc; bestV = tp.value }
-                        }
-                    }
+            val grow = if (gi == 0) 1f else 1.08f
+            val half = bw * grow / (2f * (c + s))
+            val pit = (25 + pi * 5) * PI / 180
+            val sp = sin(pit).toFloat()
+            val cp = cos(pit).toFloat()
+            val needH = bw * grow * sp + if (flat) 0f else 2f * half * cp
+            if (needH < bh * 0.90f || needH > bh * 1.16f) return -1f
+            val err = outlineError(edge, bw, bh, half, c, s, sp, if (flat) 0f else cp, needH)
+            if (err > 0.10f) return -1f
+            val topY = -(needH - bh) / 2f + bw * grow * sp / 2f
+            var local = -1f
+            val oyLo = if (flat) -offs - 2 else -offs
+            for (oy in oyLo..offs) for (ox in -offs..offs) {
+                val cx = bw / 2f + ox * bw * 0.04f
+                val cy = topY + oy * bh * 0.04f
+                var sum = 0f
+                for (j in 0 until G) for (i in 0 until G) {
+                    val u = ((i + 0.5f) / G * 2f - 1f) * half
+                    val t = ((j + 0.5f) / G * 2f - 1f) * half
+                    val x = (cx + u * c - t * s).toInt()
+                    val y = (cy + (u * s + t * c) * sp).toInt()
+                    val ed = i == 0 || j == 0 || i == G - 1 || j == G - 1
+                    val v = if (!ed && x in 0 until bw && y in 0 until bh && dark[y * bw + x]) 1f else 0f
+                    smp[j * G + i] = v
+                    sum += v
                 }
+                if (sum < 3f || sum > G * G * 0.6f) continue
+                val norm = sqrt(sum - sum * sum / (G * G))
+                for (tp in templates) {
+                    var dot = 0f
+                    for (k in smp.indices) if (smp[k] > 0f) dot += tp.m[k]
+                    val sc = dot / norm - err * 2f
+                    if (sc > local) local = sc
+                    if (sc > best) { best = sc; bestV = tp.value }
+                }
+            }
+            return local
+        }
+
+        // หยาบ: กวาดมุมห่าง ๆ หาท่าที่ใกล้ที่สุด
+        var byi = -1
+        var bpi = 0
+        var cb = -2f
+        var yi = 0
+        while (yi < 18) {
+            var pi = 0
+            while (pi < 12) {
+                val sc = eval(yi, 0, pi, 0)
+                if (sc > cb) { cb = sc; byi = yi; bpi = pi }
+                pi += 2
+            }
+            yi += 2
+        }
+        if (byi < 0) return if (bestV > 0) bestV to best else null
+        // ละเอียด: กวาดรอบท่าที่ดีสุด ครบมุมเลื่อนและทั้งสองขนาด
+        for (yy in byi - 1..byi + 1) {
+            if (yy < 0 || yy >= 18) continue
+            for (pp in bpi - 1..bpi + 1) {
+                if (pp < 0 || pp >= 12) continue
+                eval(yy, 0, pp, if (flat) 2 else 1)
+                eval(yy, 1, pp, if (flat) 2 else 1)
             }
         }
         return if (bestV > 0) bestV to best else null
