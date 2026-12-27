@@ -626,7 +626,7 @@ class MainActivity : ComponentActivity() {
         if (letterMode) { words.add(" "); refreshText() } else commitWord()
     }
 
-    private fun toggleMode() {
+    private fun toggleWriteMode() {
         letterMode = !letterMode
         prefs.edit().putBoolean("letterMode", letterMode).apply()
         resetWord()
@@ -634,9 +634,9 @@ class MainActivity : ComponentActivity() {
         refreshText()
     }
 
-    private fun updateModeLabel() {
-        modeBtn.text = if (letterMode) "โหมด: ทีละตัว" else "โหมด: ทั้งคำ"
-        setOn(modeBtn, letterMode)
+    private fun updateWriteModeLabel() {
+        writeModeBtn.text = if (letterMode) "โหมด: ทีละตัว" else "โหมด: ทั้งคำ"
+        setOn(writeModeBtn, letterMode)
     }
 
     private fun deleteWord() {
