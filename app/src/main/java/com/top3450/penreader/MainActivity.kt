@@ -101,7 +101,7 @@ class MainActivity : ComponentActivity() {
     private var lastCands: List<String> = emptyList()
     private var live = ""
     private var letterMode = false
-    private lateinit var modeBtn: Button
+    private lateinit var writeModeBtn: Button
     private var modelStatus = "เตรียมโมเดล…"
     private var frames = 0
     private var fpsT = 0L
@@ -145,7 +145,7 @@ class MainActivity : ComponentActivity() {
 
         buildUi(tol)
         updateLabels()
-        updateModeLabel()
+        updateWriteModeLabel()
         refreshText()
         refreshStatus()
         reader.init()
@@ -268,8 +268,8 @@ class MainActivity : ComponentActivity() {
             addView(camBtn)
             addView(modeBtn)
             addView(btn("เว้นวรรค") { onSpace() })
-            modeBtn = btn("") { toggleMode() }
-            addView(modeBtn)
+            writeModeBtn = btn("") { toggleWriteMode() }
+            addView(writeModeBtn)
             addView(btn("ลบคำ") { deleteWord() })
             addView(btn("ล้างหมด") { clearAll() })
             addView(btn("เลือกสีใหม่") {
@@ -630,7 +630,7 @@ class MainActivity : ComponentActivity() {
         letterMode = !letterMode
         prefs.edit().putBoolean("letterMode", letterMode).apply()
         resetWord()
-        updateModeLabel()
+        updateWriteModeLabel()
         refreshText()
     }
 

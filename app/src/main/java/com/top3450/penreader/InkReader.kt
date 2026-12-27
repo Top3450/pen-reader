@@ -68,6 +68,51 @@ class InkReader(private val onStatus: (String) -> Unit) {
     }
 
     /** strokes = เส้นของคำปัจจุบัน, pre = ข้อความก่อนหน้า (ช่วยเดาคำ) */
+    /** เกลี่ยจุดด้วยค่าเฉลี่ย 3 จุด ลดการสั่นจากกล้อง แต่คงรูปเส้น */
+    private fun smooth(s: List<P>): List<Pair<Float, Float>> {
+        if (s.size < 3) return s.map { it.x to it.y }
+        val out = ArrayList<Pair<Float, Float>>(s.size)
+        out.add(s[0].x to s[0].y)
+        for (i in 1 until s.size - 1) {
+            out.add(((s[i - 1].x + s[i].x + s[i + 1].x) / 3f) to ((s[i - 1].y + s[i].y + s[i + 1].y) / 3f))
+        }
+        out.add(s[s.size - 1].x to s[s.size - 1].y)
+        return out
+    }
+
+    /** กระจายจุดใหม่ให้ห่างเท่า ๆ กันตามความยาวเส้น (step) ช่วยให้โมเดลอ่านง่ายขึ้น */
+    private fun resample(pts: List<Pair<Float, Float>>, step: Float): List<Pair<Float, Float>> {
+        if (pts.size < 2 || step <= 1e-4f) return pts
+        val out = ArrayList<Pair<Float, Float>>()
+        out.add(pts[0])
+        var px = pts[0].first
+        var py = pts[0].second
+        var acc = 0f
+        for (i in 1 until pts.size) {
+            var cx = pts[i].first
+            var cy = pts[i].second
+            var dx = cx - px
+            var dy = cy - py
+            var d = kotlin.math.sqrt(dx * dx + dy * dy)
+            while (acc + d >= step) {
+                val t = (step - acc) / d
+                px += dx * t
+                py += dy * t
+                out.add(px to py)
+                dx = cx - px
+                dy = cy - py
+                d = kotlin.math.sqrt(dx * dx + dy * dy)
+                acc = 0f
+            }
+            acc += d
+            px = cx
+            py = cy
+        }
+        val last = pts[pts.size - 1]
+        if (out.isEmpty() || out[out.size - 1] != last) out.add(last)
+        return out
+    }
+
     fun recognize(strokes: List<List<P>>, pre: String, cb: (List<String>) -> Unit) {
         val r = recognizer
         if (r == null || !ready || strokes.isEmpty()) {
