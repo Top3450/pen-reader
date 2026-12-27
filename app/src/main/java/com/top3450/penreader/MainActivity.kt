@@ -46,6 +46,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val PEN_UP_MS = 400L      // นิ่งเท่านี้ = ยกปากกา จบเส้น
         const val WORD_END_MS = 1500L   // นิ่งเท่านี้ = จบคำ ส่งไปอ่าน
+        const val LETTER_END_MS = 700L  // โหมดทีละตัว: นิ่งเท่านี้ = จบตัวอักษร
         const val LOST_UP_MS = 250L     // จับไม่เจอเท่านี้ = ถือว่ายกปากกา
         const val MOVE_R = 0.01f        // ขยับเกินระยะนี้ = กำลังเขียน
         const val RECENT_MS = 2000L
@@ -99,6 +100,8 @@ class MainActivity : ComponentActivity() {
     private val words = mutableListOf<String>()
     private var lastCands: List<String> = emptyList()
     private var live = ""
+    private var letterMode = false
+    private lateinit var modeBtn: Button
     private var modelStatus = "เตรียมโมเดล…"
     private var frames = 0
     private var fpsT = 0L
@@ -127,6 +130,7 @@ class MainActivity : ComponentActivity() {
         flipY = prefs.getBoolean("flipY", false)
         rot = prefs.getInt("rot", 0)
         val tol = prefs.getInt("tol", 30)
+        letterMode = prefs.getBoolean("letterMode", false)
 
         tracker = ColorTracker { r -> main.post { onTrack(r) } }
         tracker.tolerance = tol
@@ -141,6 +145,7 @@ class MainActivity : ComponentActivity() {
 
         buildUi(tol)
         updateLabels()
+        updateModeLabel()
         refreshText()
         refreshStatus()
         reader.init()
@@ -262,7 +267,9 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.HORIZONTAL
             addView(camBtn)
             addView(modeBtn)
-            addView(btn("เว้นวรรค") { commitWord() })
+            addView(btn("เว้นวรรค") { onSpace() })
+            modeBtn = btn("") { toggleMode() }
+            addView(modeBtn)
             addView(btn("ลบคำ") { deleteWord() })
             addView(btn("ล้างหมด") { clearAll() })
             addView(btn("เลือกสีใหม่") {
@@ -368,11 +375,13 @@ class MainActivity : ComponentActivity() {
         statusView.text = "$modelStatus · นิ่ง 0.4 วิ = ยกปากกา · นิ่ง 1.5 วิ = จบคำ"
     }
 
+    private fun sep() = if (letterMode) "" else " "
+
     private fun refreshText() {
         val sb = SpannableStringBuilder()
-        sb.append(words.joinToString(" "))
+        sb.append(words.joinToString(sep()))
         if (live.isNotEmpty()) {
-            if (sb.isNotEmpty()) sb.append(" ")
+            if (sb.isNotEmpty()) sb.append(sep())
             val st = sb.length
             sb.append(live)
             sb.setSpan(ForegroundColorSpan(C_ACCENT), st, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -390,7 +399,7 @@ class MainActivity : ComponentActivity() {
         val alts = if (last == null) emptyList() else lastCands.filter { it != last }
         if (alts.isNotEmpty()) {
             candRow.addView(TextView(this).apply {
-                text = "แก้คำล่าสุด:"
+                text = if (letterMode) "แก้ตัวล่าสุด:" else "แก้คำล่าสุด:"
                 textSize = 13f
                 setTextColor(C_MUTED)
                 setPadding(0, 0, dpi(8), 0)
@@ -555,7 +564,7 @@ class MainActivity : ComponentActivity() {
             endStroke()
         }
 
-        if (cur == null && strokes.isNotEmpty() && now - lastMove >= WORD_END_MS) commitWord()
+        if (cur == null && strokes.isNotEmpty() && now - lastMove >= (if (letterMode) LETTER_END_MS else WORD_END_MS)) commitWord()
 
         recentView.strokes = listOf(recent.toList())
         recentView.now = now
@@ -579,7 +588,8 @@ class MainActivity : ComponentActivity() {
         val snap = strokes.map { it.toList() }
         reader.recognize(snap, words.joinToString(" ")) { cands ->
             if (id == wordId) {
-                live = cands.firstOrNull()?.trim().orEmpty()
+                val top = cands.firstOrNull()?.trim().orEmpty()
+                live = if (letterMode) top.take(1) else top
                 refreshText()
             }
         }
@@ -597,9 +607,10 @@ class MainActivity : ComponentActivity() {
         wordId++
         val id = wordId
         live = if (reader.ready) "…" else ""
-        val pre = words.joinToString(" ")
+        val pre = words.joinToString(sep())
         reader.recognize(snap, pre) { cands ->
-            val clean = cands.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            val base = cands.map { it.trim() }.filter { it.isNotEmpty() }
+            val clean = (if (letterMode) base.map { it.take(1) }.filter { it.isNotBlank() } else base).distinct()
             val w = clean.firstOrNull()
             if (w != null) {
                 words.add(w)
@@ -609,6 +620,23 @@ class MainActivity : ComponentActivity() {
             refreshText()
         }
         refreshText()
+    }
+
+    private fun onSpace() {
+        if (letterMode) { words.add(" "); refreshText() } else commitWord()
+    }
+
+    private fun toggleMode() {
+        letterMode = !letterMode
+        prefs.edit().putBoolean("letterMode", letterMode).apply()
+        resetWord()
+        updateModeLabel()
+        refreshText()
+    }
+
+    private fun updateModeLabel() {
+        modeBtn.text = if (letterMode) "โหมด: ทีละตัว" else "โหมด: ทั้งคำ"
+        setOn(modeBtn, letterMode)
     }
 
     private fun deleteWord() {

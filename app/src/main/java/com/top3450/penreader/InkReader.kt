@@ -88,19 +88,20 @@ class InkReader(private val onStatus: (String) -> Unit) {
         }
         val span = maxOf(maxX - minX, maxY - minY, 1e-4f)
         val scale = 600f / span
+        val step = span / 110f   // ระยะกระจายจุดให้สม่ำเสมอ
 
         val inkBuilder = Ink.builder()
-        var lastT = 0L
+        var t = 0L
         for (s in strokes) {
-            if (s.isEmpty()) continue
+            val clean = resample(smooth(s), step)
+            if (clean.size < 2) continue
             val sb = Ink.Stroke.builder()
-            for (p in s) {
-                var t = p.t
-                if (t <= lastT) t = lastT + 1
-                lastT = t
-                sb.addPoint(Ink.Point.create((p.x - minX) * scale, (p.y - minY) * scale, t))
+            for (p in clean) {
+                sb.addPoint(Ink.Point.create((p.first - minX) * scale, (p.second - minY) * scale, t))
+                t += 10
             }
             inkBuilder.addStroke(sb.build())
+            t += 120   // ช่องว่างเวลาเล็กน้อยระหว่างเส้น
         }
 
         val ctx = RecognitionContext.builder()
